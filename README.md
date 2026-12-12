@@ -5,6 +5,15 @@ host. It shows system vitals, TensorFold engine metrics from sparkDash, and
 Hermes gateway health. The web editor configures each page's eight keys, four
 dial gauges, and static touch strip.
 
+The frame SparkDeck renders and pushes to the deck:
+
+![Deck frame](docs/screenshots/deck.png)
+
+The bottom touchscreen strip (800×100) carries the dial gauges and a static
+metrics row:
+
+![Touchscreen strip](docs/screenshots/touchscreen.png)
+
 ## Run locally
 
 You need Python 3.11 or later and the DejaVu Sans fonts. On Ubuntu, install
@@ -22,11 +31,72 @@ API are unauthenticated and listen on all interfaces. Use a trusted network
 or restrict access with a firewall.
 
 Run without `--mock` to use a connected Stream Deck Plus. The user running
-SparkDeck needs permission to access the device through libusb. Docker users
-can build the included Dockerfile and grant the container USB access.
-Dial gauges appear on the touch strip above each physical control.
+SparkDeck needs permission to access the device through libusb. Dial gauges
+appear on the touch strip above each physical control. To run the whole thing
+in a container instead, see [Run with Docker](#run-with-docker).
+
+## Run with Docker
+
+The image is based on `python:3.12-slim` and already installs `libusb` and
+the DejaVu fonts, so the host needs nothing but Docker:
+
+```bash
+docker build -t sparkdeck .
+```
+
+Run it on the machine the Stream Deck Plus is plugged into:
+
+```bash
+docker run -d --name sparkdeck \
+  --restart unless-stopped \
+  --network host \
+  --device /dev/bus/usb \
+  -v ~/.config/sparkdeck:/root/.config/sparkdeck \
+  sparkdeck
+```
+
+What each flag is for:
+
+| Flag | Why |
+| --- | --- |
+| `--network host` | The editor/API listen on port 5660, and the sparkDash WebSocket defaults to `ws://127.0.0.1:5555/ws`. Host networking lets both reach the host loopback. |
+| `--device /dev/bus/usb` | Gives pyusb/libusb access to the Stream Deck. Drop this flag on machines without a deck: the daemon logs `real deck unavailable` and falls back to mock mode, so the editor keeps working. |
+| `-v ~/.config/sparkdeck:/root/.config/sparkdeck` | Keeps `deck.json` across rebuilds and redeploys. The daemon runs as root inside the container, so it reads the config from `/root/.config/sparkdeck`. |
+
+Open `http://<host>:5660` for the editor. The editor and its write API are
+unauthenticated, so keep the port on a trusted network or firewall it.
+
+Pass per-deployment settings with `-e` on the `docker run` line:
+
+```bash
+  -e SPARKDASH_TOKEN=… \
+  -e SPARKDECK_SPARKDASH=ws://100.93.92.100:5555/ws \
+```
+
+(See [Configuration](#configuration) for the full list.)
+
+### GPU readings inside the container
+
+The slim image ships no `nvidia-smi`, so power-limit and clock-throttle
+readings are skipped by default. On a Docker install with the NVIDIA CDI
+hook enabled, add `--device nvidia.com/gpu=all` to expose the GPU and driver
+tooling to the container. All other metrics work without it.
+
+### Updating a deployment
+
+`docker restart` reruns the old image. To ship new code, rebuild and
+recreate — the layout survives because it lives in the mounted volume:
+
+```bash
+docker build -t sparkdeck .
+docker rm -f sparkdeck
+docker run -d --name sparkdeck --restart unless-stopped --network host \
+  --device /dev/bus/usb -v ~/.config/sparkdeck:/root/.config/sparkdeck sparkdeck
+```
 
 ## Web editor
+
+![Web editor — live deck view](docs/screenshots/editor.png)
 
 The live view mirrors the last key and touchscreen images successfully sent
 to a physical Stream Deck. In the layout editor, drag keys to swap them or
@@ -78,9 +148,8 @@ The tile checks TensorFold directly and shows uptime from its process-start
 metric. Set `SPARKDECK_INFERENCE_URL` if the engine is on a different address.
 Latency p95 remains available in the metric picker when sparkDash supplies it. GPU headroom
 uses the 70 °C warning point and the reported power limit. On systems with
-`nvidia-smi`, SparkDeck can also read driver clock-limit reasons. An
-NVIDIA CDI-enabled Docker installation can expose those readings with
-`--device nvidia.com/gpu=all`. Unsupported readings appear as dashes.
+`nvidia-smi`, SparkDeck can also read driver clock-limit reasons (see
+[Docker GPU readings](#gpu-readings-inside-the-container)). Unsupported readings appear as dashes.
 
 Network probe failure rate and jitter cover up to the last 60 gateway probes.
 Disk Pressure tracks the filesystem containing the config directory by default.
