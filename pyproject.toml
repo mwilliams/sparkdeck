@@ -1,0 +1,18 @@
+[project]
+name = "sparkdeck"
+version = "0.1.0"
+description = "Always-on Stream Deck+ display hub for the DGX Spark: TensorFold engine, Hermes gateway and Spark vitals via sparkDash."
+requires-python = ">=3.11"
+dependencies = [
+    "pillow>=10",
+    "websockets>=12",
+    "streamdeck>=0.9",
+    "pyusb>=1.2",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["sparkdeck*"]

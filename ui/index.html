@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SparkDeck</title>
+<style>
+:root{--bg:#0d0f14;--panel:#151821;--panel2:#1b1f2b;--line:#262b39;--tx:#e6e9ef;--mut:#8a93a6;--acc:#3898ec;--grn:#22c55e;--red:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.45 system-ui,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+header h1{font-size:17px;margin:0;letter-spacing:.5px}
+header h1 span{color:var(--acc)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--red)}
+.dot.on{background:var(--grn)}
+.spacer{flex:1}
+button{background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:7px 14px;cursor:pointer;font-size:13px}
+button:hover{border-color:var(--acc)}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button.primary.dirty{box-shadow:0 0 0 2px rgba(56,152,236,.35)}
+main{display:flex;gap:18px;padding:18px 20px;align-items:flex-start;flex-wrap:wrap}
+.col{display:flex;flex-direction:column;gap:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tabs button.sel{background:var(--acc);border-color:var(--acc);color:#fff}
+.deckimg{width:100%;max-width:560px;border-radius:10px;display:block}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;max-width:560px}
+.cell{padding:0;min-width:0;position:relative;border:2px solid transparent;border-radius:10px;overflow:hidden;cursor:pointer;background:#000}
+.cell.sel{border-color:var(--acc)}
+.cell img{width:100%;display:block}
+.cell .tag{position:absolute;left:0;right:0;bottom:0;font-size:10px;color:#cfd6e4;background:rgba(10,12,18,.75);padding:2px 6px;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.cell.dial::after{content:"DIAL";position:absolute;top:3px;right:5px;font-size:9px;color:var(--mut)}
+.stripwrap{max-width:560px}
+.stripwrap img{width:100%;border-radius:8px;display:block}
+.stripwrap .tag{font-size:11px;color:var(--mut);margin-top:4px}
+.editor{width:290px;position:sticky;top:70px}
+.editor h3{margin:0 0 10px;font-size:13px;color:var(--mut);text-transform:uppercase;letter-spacing:1px}
+.editor label{display:block;font-size:12px;color:var(--mut);margin:12px 0 4px}
+select,input[type=text],input[type=number]{width:100%;background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:7px 9px;font-size:13px}
+.styles{display:flex;flex-wrap:wrap;gap:6px}
+.styles button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+input[type=color]{width:44px;height:30px;border:1px solid var(--line);border-radius:6px;background:none;padding:2px}
+.row{display:flex;gap:8px;align-items:center}
+.hint{font-size:12px;color:var(--mut)}
+#status{font-size:12px;color:var(--mut)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
+@media(max-width:680px){
+  header{flex-wrap:wrap;padding:10px 12px}
+  main{padding:12px}
+  .col{width:100%;min-width:0}
+  .editor{width:100%;position:static}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Spark<span>Deck</span></h1>
+  <div class="dot" id="sdot" title="sparkDash link"></div>
+  <span id="status" role="status">loading…</span>
+  <div class="spacer"></div>
+  <button id="addpage" title="Add page">+ Page</button>
+  <button id="delpage" title="Delete page">− Page</button>
+  <button id="save" class="primary">Save</button>
+</header>
+<main>
+  <div class="col">
+    <div class="tabs" id="tabs"></div>
+    <div class="panel"><img class="deckimg" id="deckimg" alt="deck preview"></div>
+    <div class="hint">Click any tile, dial or the strip to edit it. Changes preview instantly; hit Save to write deck.json (the daemon hot-reloads).</div>
+  </div>
+  <div class="col">
+    <div class="panel"><div class="grid" id="keys"></div></div>
+    <div class="panel"><div class="grid" id="dials"></div></div>
+    <div class="panel stripwrap"><img id="stripimg" alt="strip"><div class="tag">Touch strip — static band under the gauges. Pick up to ~5 metrics; more get scaled down.</div></div>
+  </div>
+  <div class="col"><div class="panel editor" id="editor"><h3>Nothing selected</h3><div class="hint">Pick a key, dial or the strip.</div></div></div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+let catalog=null, cfg=null, dirty=false, page=0, sel=null; // sel: {kind:'key'|'dial'|'strip', idx}
+
+async function j(u,o){const r=await fetch(u,o);if(!r.ok)throw new Error(u+' '+r.status);return r.json()}
+const b64=o=>{
+  const bytes=new TextEncoder().encode(JSON.stringify(o));
+  return btoa(Array.from(bytes, byte=>String.fromCharCode(byte)).join(''))
+    .replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+};
+const imgSrc=(t,i,c)=>`/api/render?type=${t}&page=${page}&i=${i||0}${c?'&cfg='+b64(c):''}`;
+
+async function boot(){
+  catalog=await j('/api/catalog'); cfg=await j('/api/config');
+  $('#stripimg').onclick=()=>{sel={kind:'strip'};renderAll();renderEditor()};
+  renderTabs(); renderAll(); setInterval(refresh,1000);
+  $('#status').textContent=`${cfg.pages.length} pages · ${catalog.metrics.length} metrics`;
+}
+function mark(){dirty=true;$('#save').classList.add('dirty')}
+function renderTabs(){
+  $('#tabs').innerHTML='';
+  cfg.pages.forEach((p,i)=>{
+    const b=document.createElement('button');b.textContent=p.name||('Page '+(i+1));
+    if(i===page)b.classList.add('sel');
+    b.onclick=()=>{page=i;sel=null;renderTabs();renderAll();renderEditor()};
+    $('#tabs').appendChild(b);
+  });
+}
+function cell(kind,i,metric,cfgItem){
+  const d=document.createElement('button');d.type='button';d.className='cell'+(kind==='dial'?' dial':'');
+  const selected=!!sel&&sel.kind===kind&&sel.idx===i;
+  d.classList.toggle('sel',selected);d.setAttribute('aria-pressed',selected);
+  const image=document.createElement('img');image.src=imgSrc(kind,i,cfgItem);
+  image.alt=kind+' '+(i+1);
+  const tag=document.createElement('div');tag.className='tag';tag.textContent=metric;
+  d.append(image,tag);
+  d.onclick=()=>{sel={kind,idx:i};renderAll();renderEditor()};
+  return d;
+}
+function renderAll(){
+  const p=cfg.pages[page];
+  $('#keys').innerHTML='';$('#dials').innerHTML='';
+  p.keys.forEach((k,i)=>$('#keys').appendChild(cell('key',i,k.metric,k)));
+  p.dials.forEach((k,i)=>$('#dials').appendChild(cell('dial',i,k.metric,k)));
+  $('#stripimg').src=imgSrc('strip',0,{metrics:p.strip});
+  $('#deckimg').src=imgSrc('deck',0,p);
+}
+let previewTimer;
+function schedulePreview(){
+  clearTimeout(previewTimer);
+  previewTimer=setTimeout(renderAll,150);
+}
+function refresh(){ // value-only refresh, keeps selection
+  if(document.hidden)return;
+  document.querySelectorAll('#keys .cell img').forEach((im,i)=>im.src=imgSrc('key',i,cfg.pages[page].keys[i]));
+  document.querySelectorAll('#dials .cell img').forEach((im,i)=>im.src=imgSrc('dial',i,cfg.pages[page].dials[i]));
+  $('#stripimg').src=imgSrc('strip',0,{metrics:cfg.pages[page].strip});
+  $('#deckimg').src=imgSrc('deck',0,cfg.pages[page]);
+  j('/api/snapshot').then(s=>{$('#sdot').classList.toggle('on',!!s.sparkdash)}).catch(()=>{});
+}
+function metricSelect(cur,onChange){
+  const s=document.createElement('select');
+  const groups={};catalog.metrics.forEach(m=>{(groups[m.group]=groups[m.group]||[]).push(m)});
+  for(const g in groups){const og=document.createElement('optgroup');og.label=g;
+    groups[g].forEach(m=>{const o=document.createElement('option');o.value=m.id;o.textContent=m.label+(m.unit?' ('+m.unit+')':'');if(m.id===cur)o.selected=true;og.appendChild(o)});
+    s.appendChild(og)}
+  s.onchange=()=>{onChange(s.value)};
+  return s;
+}
+function renderEditor(){
+  const e=$('#editor');
+  if(!sel){e.innerHTML='<h3>Nothing selected</h3><div class="hint">Pick a key, dial or the strip.</div>';return}
+  const p=cfg.pages[page];
+  if(sel.kind==='strip'){
+    e.innerHTML='<h3>Touch strip</h3>';
+    p.strip.forEach((mid,i)=>{
+      e.appendChild(lbl('Slot '+(i+1)));
+      e.appendChild(metricSelect(mid,v=>{p.strip[i]=v;mark();renderAll()}));
+    });
+    return;
+  }
+  const item=sel.kind==='key'?p.keys[sel.idx]:p.dials[sel.idx];
+  const heading=document.createElement('h3');
+  heading.textContent=(sel.kind==='key'?'Key ':'Dial ')+(sel.idx+1)+' · '+p.name;
+  e.replaceChildren(heading);
+  e.appendChild(lbl('Metric'));
+  e.appendChild(metricSelect(item.metric,v=>{item.metric=v;mark();renderAll()}));
+  if(sel.kind==='key'){
+    e.appendChild(lbl('Key label'));
+    const label=document.createElement('input');label.type='text';label.maxLength=60;
+    label.value=item.label||'';
+    label.oninput=()=>{item.label=label.value||undefined;mark();schedulePreview()};
+    e.appendChild(label);
+    e.appendChild(lbl('Style'));
+    const st=document.createElement('div');st.className='styles';
+    catalog.key_styles.forEach(sname=>{
+      const b=document.createElement('button');b.textContent=sname;
+      if((item.style||'number')===sname)b.classList.add('on');
+      b.onclick=()=>{item.style=sname;mark();renderAll();renderEditor()};
+      st.appendChild(b);
+    });
+    e.appendChild(st);
+    e.appendChild(lbl('Text override (blank = live value)'));
+    const t=document.createElement('input');t.type='text';t.value=item.text||'';
+    t.oninput=()=>{item.text=t.value||undefined;mark();schedulePreview()};e.appendChild(t);
+  }
+  e.appendChild(lbl('Accent colour (blank = auto thresholds)'));
+  const row=document.createElement('div');row.className='row';
+  const c=document.createElement('input');c.type='color';c.value=item.color||'#3898ec';
+  const cb=document.createElement('input');cb.type='checkbox';cb.checked=!!item.color;
+  const cl=document.createElement('span');cl.className='hint';cl.textContent='use custom';
+  c.disabled=!cb.checked;
+  cb.onchange=()=>{c.disabled=!cb.checked;item.color=cb.checked?c.value:undefined;mark();renderAll()};
+  c.oninput=()=>{if(cb.checked){item.color=c.value;mark();renderAll()}};
+  row.append(cb,cl,c);e.appendChild(row);
+  if(sel.kind==='key'){
+    e.appendChild(lbl('Fixed min / max (blank = metric default)'));
+    const r2=document.createElement('div');r2.className='row';
+    const mn=document.createElement('input');mn.type='number';mn.value=item.lo??'';mn.placeholder='min';
+    const mx=document.createElement('input');mx.type='number';mx.value=item.hi??'';mx.placeholder='max';
+    mn.oninput=()=>{item.lo=mn.value===''?undefined:+mn.value;mark();renderAll()};
+    mx.oninput=()=>{item.hi=mx.value===''?undefined:+mx.value;mark();renderAll()};
+    r2.append(mn,mx);e.appendChild(r2);
+  }
+}
+function lbl(t){const l=document.createElement('label');l.textContent=t;return l}
+$('#save').onclick=async()=>{
+  const body=JSON.stringify(cfg);
+  $('#save').disabled=true;
+  try{
+    await j('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'},body});
+    if(body===JSON.stringify(cfg)){
+      dirty=false;$('#save').classList.remove('dirty');
+    }
+    $('#status').textContent=dirty?'Unsaved edits':'Saved '+new Date().toLocaleTimeString();
+  }catch(error){
+    $('#status').textContent='Save failed. '+error.message;
+  }finally{
+    $('#save').disabled=false;
+  }
+};
+$('#addpage').onclick=()=>{
+  const p=cfg.pages[page];
+  cfg.pages.push(JSON.parse(JSON.stringify(p)));cfg.pages.at(-1).name='Page '+(cfg.pages.length);
+  page=cfg.pages.length-1;sel=null;mark();renderTabs();renderAll();renderEditor();
+};
+$('#delpage').onclick=()=>{
+  if(cfg.pages.length<=1)return;
+  cfg.pages.splice(page,1);page=Math.max(0,page-1);sel=null;mark();renderTabs();renderAll();renderEditor();
+};
+boot().catch(error=>{$('#status').textContent='Could not load SparkDeck. '+error.message});
+</script>
+</body>
+</html>
