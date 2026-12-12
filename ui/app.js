@@ -9,7 +9,7 @@ const presets = {
 const paletteLabels = {panel: 'Background', border: 'Border', accent: 'Accent', detail: 'Corner detail'};
 let config, catalog, panels, selectedPage, selection;
 let saved, saving = false, drag, draftTimer, liveTag, liveURL;
-let selectedPanel = null, hardwarePage = null, pendingRemoval = null;
+let hardwarePage = null, pendingRemoval = null;
 
 async function json(url, options) {
   const response = await fetch(url, options);
@@ -22,8 +22,8 @@ async function json(url, options) {
 
 const draft = () => JSON.stringify(config);
 const dirty = () => draft() !== saved;
-const editable = () => selectedPanel === null;
-const hiddenPanels = () => config.hidden_panels || [];
+const missingDefaults = () => panels.filter(template =>
+  !config.pages.some(item => item.panel_id === template.panel_id));
 const page = () => config.pages[selectedPage];
 function button(text, action, style = 'outline secondary') {
   const node = document.createElement('button');
@@ -133,103 +133,56 @@ function movePage(from, to) {
 function selectPage(index) {
   selectedPage = index;
   selection = null;
-  selectedPanel = null;
   renderEditor();
-}
-function pageButton(name, state, action, current) {
-  const select = button('', action, 'page-select');
-  const title = document.createElement('strong');
-  title.textContent = name;
-  select.append(title);
-  if (state) {
-    const label = document.createElement('small');
-    label.textContent = state;
-    select.append(label);
-  }
-  if (current) select.setAttribute('aria-current', 'page');
-  return select;
 }
 function renderPages() {
   const list = $('#page-list');
   list.replaceChildren();
   config.pages.forEach((item, index) => {
     const row = document.createElement('li');
+    const active = index === selectedPage;
+    const onDeck = hardwarePage && (hardwarePage.panel_id ?
+      hardwarePage.panel_id === item.panel_id : hardwarePage.page === item.name && !item.panel_id);
+    const select = button('', () => selectPage(index), 'page-select');
     const grip = document.createElement('span');
     grip.className = 'grip';
-    grip.textContent = '⠿';
     grip.setAttribute('aria-hidden', 'true');
-    const active = editable() && index === selectedPage;
-    const onDeck = hardwarePage && !hardwarePage.panel_id && hardwarePage.page === item.name;
-    const state = [active && 'Editing', onDeck && 'On deck'].filter(Boolean).join(' · ');
-    row.append(grip, pageButton(item.name || 'Untitled page', state, () => selectPage(index), active));
+    const title = document.createElement('strong');
+    title.textContent = item.name || 'Untitled page';
+    const state = document.createElement('small');
+    state.textContent = [active && 'Editing', onDeck && 'On deck'].filter(Boolean).join(' · ');
+    state.hidden = !state.textContent;
+    if (active) select.setAttribute('aria-current', 'page');
+    select.append(grip, title, state);
+    row.append(select);
     wireDrag(row, 'page', index, movePage);
     list.append(row);
   });
-  $('#move-up').disabled = !editable() || selectedPage === 0;
-  $('#move-down').disabled = !editable() || selectedPage === config.pages.length - 1;
-
-  const monitorList = $('#monitor-list');
-  monitorList.replaceChildren();
-  panels.forEach(panel => {
-    const row = document.createElement('li');
-    const active = selectedPanel === panel.panel_id;
-    const hidden = hiddenPanels().includes(panel.panel_id);
-    const state = [
-      hidden ? 'Removed' : 'Included',
-      hardwarePage?.panel_id === panel.panel_id && 'On deck'
-    ].filter(Boolean).join(' · ');
-    row.append(pageButton(panel.name, state, () => {
-      selectedPanel = panel.panel_id;
-      selection = null;
-      renderEditor();
-    }, active));
-    monitorList.append(row);
-  });
-  $('#monitor-count').textContent = (panels.length - hiddenPanels().length) + '/' + panels.length;
-  $('#restore-panels').disabled = hiddenPanels().length === 0;
+  $('#move-up').disabled = selectedPage === 0;
+  $('#move-down').disabled = selectedPage === config.pages.length - 1;
+  $('#restore-panels').disabled = missingDefaults().length === 0;
 }
 function confirmRemoval() {
+  if (config.pages.length <= 1) return;
   const dialog = $('#remove-dialog');
-  const target = editable() ? page() : panels.find(item => item.panel_id === selectedPanel);
-  $('#remove-title').textContent = 'Remove ' + (target.name || 'Untitled page') + '?';
-  if (editable()) {
-    if (config.pages.length <= 1) return;
-    $('#remove-description').textContent = 'This editable page and its settings will be deleted when you save.';
-    const index = selectedPage;
-    pendingRemoval = () => {
-      config.pages.splice(index, 1);
-      changed();
-      selectPage(Math.min(index, config.pages.length - 1));
-    };
-  } else {
-    $('#remove-description').textContent = 'This panel will disappear from the left dial after saving. You can restore it any time.';
-    pendingRemoval = () => {
-      config.hidden_panels = [...hiddenPanels(), target.panel_id];
-      changed();
-      renderEditor();
-    };
-  }
+  $('#remove-title').textContent = 'Remove ' + (page().name || 'Untitled page') + '?';
+  $('#remove-description').textContent = 'This page will be removed from the deck when you save.';
+  const index = selectedPage;
+  pendingRemoval = () => {
+    config.pages.splice(index, 1);
+    changed();
+    selectPage(Math.min(index, config.pages.length - 1));
+  };
   dialog.showModal();
 }
 function renderSelection() {
-  const panel = panels.find(item => item.panel_id === selectedPanel);
-  const removed = panel && hiddenPanels().includes(panel.panel_id);
-  $('#selection-kind').textContent = editable() ? 'Editing page' : 'Monitoring panel';
-  $('#selection-title').textContent = (panel || page()).name || 'Untitled page';
-  $('#selection-help').textContent = editable() ? 'Select a tile to edit its settings. Page colors are in the theme editor.' :
-    removed ? 'Removed from the deck. Restore this panel to bring it back.' :
-      'This built-in layout updates automatically. You can remove it from the deck.';
+  $('#selection-kind').textContent = 'Editing · ' + (selectedPage + 1) + ' of ' + config.pages.length;
+  $('#selection-title').textContent = page().name || 'Untitled page';
+  $('#selection-help').textContent = 'Select a key or gauge to edit it. Use Page theme to change colors.';
   const remove = $('#remove-page');
-  remove.textContent = removed ? 'Restore panel' : 'Remove page';
-  remove.disabled = editable() && config.pages.length <= 1;
-  remove.title = remove.disabled ? 'Keep at least one editable page' : '';
-  remove.className = removed ? 'outline' : 'outline danger';
-  remove.onclick = removed ? () => {
-    config.hidden_panels = hiddenPanels().filter(id => id !== panel.panel_id);
-    if (!config.hidden_panels.length) delete config.hidden_panels;
-    changed();
-    renderEditor();
-  } : confirmRemoval;
+  remove.disabled = config.pages.length <= 1;
+  remove.title = remove.disabled ? 'Keep at least one page' : '';
+  remove.onclick = confirmRemoval;
 }
 function swapKeys(from, to) {
   const keys = page().keys;
@@ -301,29 +254,43 @@ function renderTheme() {
 }
 
 function editStrip(target) {
-  heading(target, 'Touch-strip metrics');
+  heading(target, 'Bottom-row metrics');
   const items = page().strip;
+  const list = document.createElement('ol');
+  list.className = 'strip-metrics';
   items.forEach((metric, index) => {
-    const row = document.createElement('div');
-    row.className = 'pair';
-    row.append(field('Metric ' + (index + 1), metricSelect(metric, v => {
-      items[index] = v;
+    const row = document.createElement('li');
+    const position = document.createElement('span');
+    position.className = 'strip-position';
+    position.textContent = String(index + 1);
+    position.setAttribute('aria-hidden', 'true');
+    const picker = metricSelect(metric, value => {
+      items[index] = value;
       changed();
-    })));
-    row.append(button('Remove', () => {
+    });
+    picker.setAttribute('aria-label', 'Metric ' + (index + 1));
+    const remove = button('×', () => {
       items.splice(index, 1);
       changed();
       renderInspector();
-    }));
-    target.append(row);
+      const pickers = $('#inspector').querySelectorAll('.strip-metrics select');
+      (pickers[Math.min(index, pickers.length - 1)] || $('#add-strip-metric')).focus();
+    }, 'outline secondary strip-remove');
+    remove.setAttribute('aria-label', 'Remove metric ' + (index + 1));
+    remove.title = 'Remove metric ' + (index + 1);
+    row.append(position, picker, remove);
+    list.append(row);
   });
+  target.append(list);
   const actions = document.createElement('div');
-  actions.className = 'actions';
-  const add = button('Add metric', () => {
+  actions.className = 'actions strip-actions';
+  const add = button('＋ Add metric', () => {
     items.push('sys.cpu');
     changed();
     renderInspector();
+    $('#inspector .strip-metrics li:last-child select').focus();
   });
+  add.id = 'add-strip-metric';
   add.disabled = items.length >= 8;
   actions.append(add);
   target.append(actions);
@@ -332,13 +299,16 @@ function editSlot(target, {kind, index}) {
   const items = page()[kind + 's'];
   const item = items[index];
   heading(target, (kind === 'key' ? 'Key ' : 'Dial ') + (index + 1));
+  const metric = catalog.metrics.find(entry => entry.id === item.metric);
   target.append(field('Metric', metricSelect(item.metric, v => {
     itemUpdate(item, 'metric', v);
     renderSlots();
+    renderInspector();
   })));
   if (kind === 'key') {
     target.append(field('Style', selectField(
-      catalog.key_styles.map(style => [style, style[0].toUpperCase() + style.slice(1)]),
+      [...new Set([...(metric?.styles || catalog.key_styles),item.style || "number"])]
+        .map(style => [style, style[0].toUpperCase() + style.slice(1)]),
       item.style || 'number', value => {
         itemUpdate(item, 'style', value);
         renderInspector();
@@ -351,7 +321,7 @@ function editSlot(target, {kind, index}) {
         item.secondary || 'sys.gpupower', value => itemUpdate(item, 'secondary', value)
       )));
     }
-    if (['bar', 'ring', 'heatmap'].includes(item.style)) {
+    if (['bar', 'ring', 'heatmap', 'segments', 'needle', 'fill'].includes(item.style)) {
       const range = document.createElement('div');
       range.className = 'pair';
       for (const [key, label] of [['lo', 'Minimum'], ['hi', 'Maximum']]) {
@@ -360,6 +330,17 @@ function editSlot(target, {kind, index}) {
         }, {step: 'any'})));
       }
       target.append(range);
+    }
+    if (metric?.kind === 'num') {
+      const limits = document.createElement('div');
+      limits.className = 'pair';
+      for (const [key, label, fallback] of [['warn', 'Yellow threshold', metric.warn],
+                                           ['critical', 'Red threshold', metric.alert]]) {
+        limits.append(field(label, inputField('number', item[key] ?? '', value => {
+          itemUpdate(item, key, value === '' ? '' : Number(value));
+        }, {step: 'any', placeholder: fallback ?? 'Auto'})));
+      }
+      target.append(limits);
     }
     target.append(field('Swap with key', selectField(
       [['', 'Choose a position'], ...items.flatMap((_, i) => i === index ? [] : [[String(i), 'Key ' + (i + 1)]])],
@@ -378,15 +359,6 @@ function editSlot(target, {kind, index}) {
 }
 function renderInspector() {
   $('#inspector').replaceChildren();
-  if (!editable()) {
-    const target = section();
-    heading(target, 'About this panel');
-    const description = document.createElement('p');
-    description.className = 'subtle';
-    description.textContent = 'Use the leftmost dial to browse included panels on your Stream Deck.';
-    target.append(description);
-    return;
-  }
   if (selection) {
     if (selection.kind === 'strip') editStrip(section());
     else editSlot(section(), selection);
@@ -396,15 +368,8 @@ function renderInspector() {
 function renderEditor() {
   renderPages();
   renderSelection();
-  $('#name-label').hidden = !editable();
-  $('#draft-slots').hidden = !editable();
-  $('#monitor-preview').hidden = editable();
-  if (editable()) {
-    $('#page-name').value = page().name;
-    renderSlots();
-  } else {
-    refreshDraft();
-  }
+  $('#page-name').value = page().name;
+  renderSlots();
   renderInspector();
 }
 
@@ -416,15 +381,18 @@ function encoded(value) {
 }
 function refreshDraft() {
   if (!config) return;
-  if (!editable()) {
-    $('#draft-frame').src = '/api/render?type=deck&panel='+encodeURIComponent(selectedPanel)+'&v='+Date.now();
-    return;
-  }
   const current = page();
   const theme = {preset: current.theme || 'neon', ...current.palette};
   const stamp = Date.now();
-  $('#strip-preview').src = '/api/render?type=strip&page='+selectedPage+'&cfg='+
-    encoded({metrics: current.strip, theme: current.theme, palette: current.palette})+'&v='+stamp;
+  const navigation = [-1, 0, 1].map(offset => {
+    const count = config.pages.length;
+    return config.pages[(selectedPage + offset + count) % count].name || 'Untitled page';
+  });
+  $('#strip-context').textContent = 'Draft for '+navigation[1]+'. The bottom row is configurable.';
+  $('#strip-preview').src = '/api/render?type=strip&page='+selectedPage+'&cfg='+encoded({
+    strip: current.strip, dials: current.dials, theme: current.theme,
+    palette: current.palette, navigation
+  })+'&v='+stamp;
   for (const [kind, items] of [['key', current.keys], ['dial', current.dials]]) {
     $('#'+kind+'s').querySelectorAll('.slot').forEach((slot, index) => {
       const item = items[index];
@@ -452,9 +420,11 @@ async function updateLive() {
     $('#connection').dataset.online = String(real && online !== false);
     $('#connection').textContent = !real ? 'Physical deck unavailable' :
       online === false ? 'Deck connected · Inference offline' : 'Physical deck connected';
-    $('#previous').textContent = deck.previous ? '← ' + deck.previous : '';
-    $('#current').textContent = deck.page || '';
-    $('#next').textContent = deck.next ? deck.next + ' →' : '';
+    $('#previous').textContent = real ? deck.previous : '';
+    $('#current').textContent = real ? deck.page : 'No deck connected';
+    $('#next').textContent = real ? deck.next : '';
+    $('#page-position').textContent = real ? 'Current page · '+(deck.page_index+1)+' of '+deck.page_count : 'Current page';
+    $('#deck-prev').disabled = $('#deck-next').disabled = !real || deck.page_count < 2;
     $('#live-settings').textContent = real ? [deck.theme_label, deck.brightness+'% brightness',
       deck.window/60+' min history', deck.mode].filter(Boolean).join(' · ') : '';
     $('#no-frame').hidden = real && Boolean(liveURL);
@@ -476,6 +446,17 @@ async function updateLive() {
   } catch {
     $('#connection').dataset.online = 'false';
     $('#connection').textContent = 'Live connection interrupted';
+    $('#deck-prev').disabled = $('#deck-next').disabled = true;
+  }
+}
+async function stepDeck(step) {
+  try {
+    await json('/api/deck/page', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({step})
+    });
+    $('#deck-action').textContent = '';
+  } catch (error) {
+    $('#deck-action').textContent = 'Could not change page: ' + error.message;
   }
 }
 async function startLive() {
@@ -489,10 +470,12 @@ async function init() {
   saved = draft();
   selectedPage = 0;
   $('#restore-panels').onclick = () => {
-    delete config.hidden_panels;
+    config.pages.push(...structuredClone(missingDefaults()));
     changed();
     renderEditor();
   };
+  $('#deck-prev').onclick = () => stepDeck(-1);
+  $('#deck-next').onclick = () => stepDeck(1);
   $('#cancel-remove').onclick = () => $('#remove-dialog').close();
   $('#confirm-remove').onclick = () => {
     $('#remove-dialog').close();
@@ -509,6 +492,7 @@ async function init() {
   $('#edit-strip').onclick = () => { selection = {kind: 'strip'}; renderSlots(); renderInspector(); };
   $('#add-page').onclick = () => {
     const copied = structuredClone(page());
+    delete copied.panel_id;
     let number = config.pages.length + 1;
     while (config.pages.some(item => item.name === 'Page ' + number)) number++;
     copied.name = 'Page ' + number;

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -18,24 +18,24 @@
   <main class="container">
     <section class="live-layout" aria-labelledby="live-title">
       <div class="live-info">
-        <span class="eyebrow live-label">Hardware</span>
-        <h1 id="live-title">On your Stream Deck</h1>
-        <p id="connection" role="status">Waiting for the deck</p>
-        <div class="deck-pages">
-          <small id="previous"></small>
-          <strong id="current"></strong>
-          <small id="next"></small>
+        <div class="live-heading">
+          <h1 id="live-title">Live deck</h1>
+          <p id="connection" role="status">Connecting…</p>
         </div>
+        <div class="deck-current" aria-live="polite">
+          <span class="eyebrow" id="page-position">Current page</span>
+          <strong id="current">Waiting for deck</strong>
+        </div>
+        <nav class="deck-pages" aria-label="Change the physical deck page">
+          <button class="outline" id="deck-prev" type="button" disabled>
+            <span aria-hidden="true">←</span> <span>Previous<small id="previous"></small></span>
+          </button>
+          <button class="outline" id="deck-next" type="button" disabled>
+            <span>Next<small id="next"></small></span> <span aria-hidden="true">→</span>
+          </button>
+        </nav>
         <p id="live-settings" class="subtle"></p>
-        <details>
-          <summary>Dial controls</summary>
-          <ol>
-            <li>Browse pages. Press to return to the first page.</li>
-            <li>Change chart history. Press to cycle live, peak, and average.</li>
-            <li>Preview themes. Press to restore the saved theme.</li>
-            <li>Adjust brightness. Press to open or close Alerts.</li>
-          </ol>
-        </details>
+        <p id="deck-action" class="subtle" role="status"></p>
       </div>
       <figure class="hardware">
         <img id="live-frame" alt="Current key and touch-strip frame sent to the physical Stream Deck" hidden>
@@ -46,23 +46,18 @@
     <section class="workspace" aria-labelledby="editor-title">
       <header class="workspace-header">
         <div><h2 id="editor-title">Edit your deck</h2><p class="subtle">Select a page, then pick a key, dial gauge, or theme. Save to update the deck.</p></div>
-        <button id="add-page" type="button">＋ Add editable page</button>
+        <button id="add-page" type="button">＋ Add page</button>
       </header>
       <div class="work-grid" id="editor" hidden>
         <aside aria-label="Pages">
-          <h3>Editable pages</h3>
+          <h3>Pages</h3>
+          <p class="subtle">Drag to change deck order.</p>
           <ol id="page-list" class="page-list"></ol>
           <div class="page-tools">
             <button id="move-up" class="outline secondary" title="Move page up" aria-label="Move page up">↑</button>
             <button id="move-down" class="outline secondary" title="Move page down" aria-label="Move page down">↓</button>
           </div>
-          <div class="monitor-head">
-            <h3>Monitoring panels</h3>
-            <span id="monitor-count" class="subtle"></span>
-          </div>
-          <p class="subtle">Built-in layouts you can remove from the deck.</p>
-          <ol id="monitor-list" class="page-list"></ol>
-          <button id="restore-panels" type="button" class="outline secondary">Restore default panels</button>
+          <button id="restore-panels" type="button" class="outline secondary">Restore missing defaults</button>
         </aside>
         <div class="layout">
           <header class="selection-head">
@@ -76,16 +71,15 @@
           <label id="name-label">Page name <input id="page-name" maxlength="60"></label>
           <div id="draft-slots">
             <h3>Keys</h3>
-            <p class="subtle">Select a key to edit it. Drag keys to swap them.</p>
+            <p class="subtle">Select a key to edit it or drag to swap. Press a physical key to cycle its display.</p>
             <div class="key-grid" id="keys"></div>
             <h3>Dial gauges</h3>
             <div class="dial-grid" id="dials"></div>
-            <img id="strip-preview" alt="Draft touch-strip metrics">
-            <button id="edit-strip" class="outline secondary strip-button">Edit touch-strip metrics</button>
+            <h3>Touchscreen preview</h3>
+            <p class="subtle" id="strip-context"></p>
+            <img id="strip-preview" alt="Draft touchscreen with page navigation, dial gauges, and bottom-row metrics">
+            <button id="edit-strip" class="outline secondary strip-button">Edit bottom-row metrics</button>
           </div>
-          <figure class="draft-preview" id="monitor-preview" hidden>
-            <img id="draft-frame" alt="Monitoring panel preview">
-          </figure>
         </div>
         <aside id="inspector" class="inspector" aria-label="Editing controls"></aside>
       </div>
