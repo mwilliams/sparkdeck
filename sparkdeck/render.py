@@ -3,6 +3,8 @@
 Same code feeds the real device (120x120 / 800x100 JPEG) and the web UI mock.
 """
 import math
+import re
+import time
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -16,8 +18,47 @@ AMBER = (245, 158, 11)
 RED = (239, 68, 68)
 BLUE = (56, 152, 236)
 GREY = (130, 138, 150)
+LABEL = (216, 224, 236)
 WHITE = (240, 242, 245)
 BG = (12, 13, 18)
+
+THEMES = {
+    "neon": ((11, 19, 30), (36, 75, 99), (56, 231, 247), (233, 68, 200)),
+    "amber": ((26, 20, 13), (76, 54, 26), (255, 196, 92), (213, 147, 70)),
+    "glacier": ((12, 20, 33), (45, 67, 104), (167, 208, 255), (120, 132, 255)),
+}
+
+
+THEME_LABELS = {"neon": "Neon Grid", "amber": "Amber Terminal", "glacier": "Glacier"}
+
+
+PALETTE_FIELDS = ("panel", "border", "accent", "detail")
+
+
+def palette_for(page):
+    palette = page.get("palette")
+    return {"preset": page.get("theme", "neon"),
+            **(palette if isinstance(palette, dict) else {})}
+
+
+def theme_colors(theme):
+    if not isinstance(theme, dict):
+        return THEMES.get(theme, THEMES["neon"]) if isinstance(theme, str) else THEMES["neon"]
+    name = theme.get("preset")
+    preset = THEMES.get(name, THEMES["neon"]) if isinstance(name, str) else THEMES["neon"]
+    colors = []
+    for field, default in zip(PALETTE_FIELDS, preset):
+        value = theme.get(field)
+        if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            colors.append(tuple(int(value[i:i+2], 16) for i in (1, 3, 5)))
+        else:
+            colors.append(default)
+    return tuple(colors)
+
+
+def themed(item, page):
+    return {**item, "theme": palette_for(page)}
+
 
 KEY_W = KEY_H = 120
 STRIP_W, STRIP_H = 800, 100
@@ -86,6 +127,10 @@ def _value_text(mid, store, cfg=None):
             t = meta.get("texts", {})
             return (t.get("on") if raw else t.get("off")), raw, txt
         return txt or "-", raw, txt
+    mode = (cfg or {}).get("mode", "live")
+    if mode in ("peak", "avg"):
+        history = store.hist(mid, (cfg or {}).get("window", 60))
+        raw = (max(history) if mode == "peak" else sum(history) / len(history)) if history else None
     return _fmt(raw, meta.get("fmt")), raw, txt
 
 
@@ -106,8 +151,9 @@ def _fit_text(draw, text, width, size, bold=False):
     return text, font
 
 
-def _label(draw, x, y, w, label, color=GREY):
-    text, font = _fit_text(draw, label.upper(), w - 12, 15)
+def _label(draw, x, y, w, label, color=LABEL):
+    scale = w / KEY_W
+    text, font = _fit_text(draw, label.upper(), w - 24 * scale, max(8, round(15 * scale)))
     draw.text((x + w / 2, y), text, font=font, fill=color, anchor="mt")
 
 
@@ -133,13 +179,66 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
     unit = (CATALOG.get(mid) or {}).get("unit", "")
 
     s = size / KEY_W
-    d.rounded_rectangle((2 * s, 2 * s, size - 3 * s, size - 3 * s),
-                        radius=13 * s, fill=(20, 24, 33), outline=(45, 54, 69))
+    panel, border, accent, secondary = theme_colors(cfg.get("theme"))
+    if color == BLUE and not cfg.get("color"):
+        color = accent
+    d.polygon([(3*s, 3*s), (105*s, 3*s), (117*s, 15*s), (117*s, 117*s),
+               (15*s, 117*s), (3*s, 105*s)], fill=panel, outline=border)
+    d.line([(6*s, 37*s), (6*s, 26*s), (17*s, 26*s)],
+           fill=secondary, width=max(1, round(2*s)))
+    d.line([(102*s, 114*s), (114*s, 114*s), (114*s, 101*s)], fill=secondary)
     d.rounded_rectangle((44 * s, 27 * s, 76 * s, 29 * s), radius=s, fill=color)
     _label(d, 0, 8 * s, size, str(label))
     text = str(text or "–")
 
-    if style == "bar" and isinstance(raw, (int, float)):
+    if style == "uptime":
+        online, _, _ = _value_text("eng.online", store)
+        uptime, _, _ = _value_text("eng.uptime", store)
+        indicator = {
+            "ONLINE": ((68, 255, 145), (14, 64, 41)),
+            "OFFLINE": ((255, 102, 110), (74, 25, 32)),
+        }
+        status = online if online in indicator else "CHECKING"
+        foreground, background = indicator.get(status, (LABEL, border))
+        d.rounded_rectangle((10*s, 39*s, 110*s, 70*s), radius=7*s,
+                            fill=background, outline=foreground)
+        d.ellipse((17*s, 50*s, 25*s, 58*s), fill=foreground)
+        value, font = _fit_text(d, status, 72*s, round(16*s), bold=True)
+        d.text((65*s, 54*s), value, font=font, fill=foreground, anchor="mm")
+        value, font = _fit_text(d, uptime if status == "ONLINE" else "—", 102*s,
+                                round(24*s), bold=True)
+        d.text((size/2, 92*s), value, font=font, fill=WHITE, anchor="mm")
+    elif style == "heatmap":
+        window = cfg.get("window", 60)
+        seconds = window if window in (60, 300, 900) else 60
+        buckets = [None] * 12
+        cutoff = time.monotonic() - seconds
+        for stamp, value in store.series(mid, seconds):
+            index = min(11, max(0, int((stamp - cutoff) * 12 / seconds)))
+            fraction = _key_fraction(value, CATALOG.get(mid, {}), cfg)
+            buckets[index] = max(buckets[index] or 0, fraction)
+        value, font = _fit_text(d, text, size - 16*s, int(31*s), bold=True)
+        d.text((size/2, 36*s), value, font=font, fill=color, anchor="mt")
+        for i, fraction in enumerate(buckets):
+            shade = border if fraction is None else tuple(
+                round(base + (top - base) * (0.15 + 0.85 * fraction))
+                for base, top in zip(panel, accent))
+            d.rectangle(((8+i*9)*s, 78*s, (14+i*9)*s, 91*s), fill=shade)
+        mode = cfg.get("mode", "live")
+        d.text((size/2, 98*s), f"{seconds//60}M · {mode.upper()}",
+               font=_font(max(8, int(11*s))), fill=LABEL, anchor="mt")
+    elif style == "split":
+        second = cfg.get("secondary") or "sys.gpupower"
+        second_label = (CATALOG.get(second) or {}).get("label", second)
+        second_text, _, _ = _value_text(second, store)
+        for value, y, font_size, shade in (
+            (text, 35, 33, color),
+            (second_label.upper(), 74, 11, LABEL),
+            (second_text, 89, 18, accent),
+        ):
+            value, font = _fit_text(d, value, size - 16*s, int(font_size*s), bold=True)
+            d.text((size/2, y*s), value, font=font, fill=shade, anchor="mt")
+    elif style == "bar" and isinstance(raw, (int, float)):
         meta = CATALOG.get(mid) or {}
         frac = _key_fraction(raw, meta, cfg)
         text, f = _fit_text(d, text, size - 16 * s, int(34 * s), bold=True)
@@ -148,7 +247,9 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
         d.rounded_rectangle((14 * s, 92 * s, size - 14 * s, 104 * s),
                             radius=6 * s, fill=(40, 44, 52))
         if frac > 0:
-            d.rounded_rectangle((14 * s, 92 * s, (14 + 92 * frac) * s, 104 * s),
+            start, end = ((106 - 92 * frac, 106) if cfg.get("direction") == "left"
+                          else (14, 14 + 92 * frac))
+            d.rounded_rectangle((start * s, 92 * s, end * s, 104 * s),
                                 radius=6 * s, fill=color)
     elif style == "ring" and isinstance(raw, (int, float)):
         meta = CATALOG.get(mid) or {}
@@ -164,9 +265,11 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
         if unit:
             fu = _font(int(13 * s))
             tw = d.textlength(unit, font=fu)
-            d.text((cx - tw / 2, cy + 12 * s), unit, font=fu, fill=GREY)
+            d.text((cx - tw / 2, cy + 12 * s), unit, font=fu, fill=LABEL)
     elif style == "sparkline":
-        hist = store.hist(mid)[-40:]
+        hist = store.hist(mid, cfg.get("window", 60))
+        if len(hist) > 64:
+            hist = [max(hist[i*len(hist)//64:(i+1)*len(hist)//64]) for i in range(64)]
         text, f = _fit_text(d, text, size - 16 * s, int(24 * s), bold=True)
         tw = d.textlength(text, font=f)
         d.text((size - tw - 8 * s, 34 * s), text, font=f, fill=color)
@@ -223,7 +326,7 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
         d.text(((size - tw) / 2, 36 * s), text, font=f, fill=color)
         if unit:
             fu = _font(int(14 * s))
-            d.text((size - d.textlength(unit, font=fu) - 8 * s, 88 * s), unit, font=fu, fill=GREY)
+            d.text((size - d.textlength(unit, font=fu) - 8 * s, 88 * s), unit, font=fu, fill=LABEL)
     return img
 
 
@@ -232,11 +335,14 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
 def draw_dial(store, mid, cfg=None, size=KEY_W):
     """Dial face mock: ring gauge + value (the real deck gets set_dial_ring segments)."""
     cfg = cfg or {}
-    img = Image.new("RGB", (size, size), BG)
+    panel, border, accent, _ = theme_colors(cfg.get("theme"))
+    img = Image.new("RGB", (size, size), panel)
     d = ImageDraw.Draw(img)
     meta = CATALOG.get(mid) or {}
     text, raw, _ = _value_text(mid, store, cfg)
     color = threshold_color(mid, raw, cfg.get("color"))
+    if color == BLUE:
+        color = accent
     frac = 0.0
     if raw is not None and isinstance(raw, (int, float)):
         frac = max(0.0, min(1.0, (float(raw) - meta.get("lo", 0)) /
@@ -247,14 +353,14 @@ def draw_dial(store, mid, cfg=None, size=KEY_W):
         a0 = 90 + i * 15 + 2
         a1 = a0 + 11
         lit = i / 24 < frac
-        d.arc([cx - r, cy - r, cx + r, cy + r], a0, a1, fill=color if lit else (35, 38, 46), width=7)
+        d.arc([cx - r, cy - r, cx + r, cy + r], a0, a1, fill=color if lit else border, width=7)
     f = _font(int(22 * (size / KEY_W)), bold=True)
     tw = d.textlength(text, font=f)
     d.text((cx - tw / 2, cy - 12), text, font=f, fill=WHITE)
     fu = _font(int(12 * (size / KEY_W)))
     lab = meta.get("label", mid).upper()
     tw = d.textlength(lab, font=fu)
-    d.text((cx - tw / 2, cy + 12), lab, font=fu, fill=GREY)
+    d.text((cx - tw / 2, cy + 12), lab, font=fu, fill=LABEL)
     return img
 
 
@@ -266,57 +372,86 @@ def draw_dial_segment(store, mid, cfg=None, width=STRIP_W // 4, height=STRIP_H):
     ring is drawn into the image itself.
     """
     cfg = cfg or {}
-    img = Image.new("RGB", (width, height), BG)
+    panel, border, accent, _ = theme_colors(cfg.get("theme"))
+    img = Image.new("RGB", (width, height), panel)
     d = ImageDraw.Draw(img)
     meta = CATALOG.get(mid) or {}
     text, raw, _ = _value_text(mid, store, cfg)
     color = threshold_color(mid, raw, cfg.get("color"))
+    if color == BLUE:
+        color = accent
     frac = 0.0
     if raw is not None and isinstance(raw, (int, float)):
         frac = max(0.0, min(1.0, (float(raw) - meta.get("lo", 0)) /
                             max(meta.get("hi", 1) - meta.get("lo", 0), 1e-9)))
-    cx, cy, r = 46, height // 2, 32
+    compact = height < 65
+    cx, cy = (32 if compact else 46), height // 2
+    r = min(32, (height - 10) // 2)
     for i in range(24):
         a0 = 90 + i * 15 + 2
         a1 = a0 + 11
         lit = i / 24 < frac
         d.arc([cx - r, cy - r, cx + r, cy + r], a0, a1,
-              fill=color if lit else (35, 38, 46), width=5)
-    f = _font(17, bold=True)
-    tw = d.textlength(text, font=f)
-    d.text((cx - tw / 2, cy - 10), text, font=f, fill=WHITE)
-    lab = meta.get("label", mid).upper()
-    fu = _font(13)
-    d.text((92, 22), lab, font=fu, fill=GREY)
+              fill=color if lit else border, width=4 if compact else 5)
+    value, font = _fit_text(d, text, 2 * r - 9, 15 if compact else 17, bold=True)
+    d.text((cx, cy), value, font=font, fill=WHITE, anchor="mm")
+    label_x = 64 if compact else 92
+    lab, font = _fit_text(d, meta.get("label", mid).upper(), width - label_x - 8, 13)
+    d.text((label_x, cy - 12), lab, font=font, fill=LABEL)
     unit = meta.get("unit", "")
     if unit and meta.get("kind") == "num":
-        d.text((92, 46), unit, font=fu, fill=(90, 96, 110))
+        d.text((label_x, cy + 5), unit, font=_font(11), fill=LABEL)
     return img
 
 
-def compose_real_strip(store, strip_img, dial_pairs):
-    """Real Stream Deck Plus touchscreen layout, 800x100.
+def draw_page_navigation(draw, navigation, width, height, theme, inference_offline=False):
+    panel, border, accent, secondary = theme_colors(theme)
+    draw.rectangle((0, 0, width, height), fill=panel)
+    draw.line((0, height - 1, width, height - 1), fill=border)
+    if inference_offline:
+        border, accent = (86, 23, 32), (255, 139, 145)
+    draw.rounded_rectangle((width * .32, 2, width * .68, height - 3),
+                           radius=5, fill=border)
+    previous, current, following = navigation
+    if inference_offline:
+        # Preserve the page name and suppress temporary dial feedback during an outage.
+        current = current.split(" · ", 1)[0] + " · INFERENCE OFFLINE"
+    entries = (
+        (width * .16, f"←  {previous}", LABEL),
+        (width / 2, current, accent),
+        (width * .84, f"{following}  →", LABEL),
+    )
+    for x, label, color in entries:
+        text, font = _fit_text(draw, label, width * .28, 14, bold=True)
+        draw.text((x, height / 2 - 1), text, font=font, fill=color, anchor="mm")
+    draw.line((width * .47, height - 1, width * .53, height - 1), fill=secondary)
 
-    Top 76px: 4 dial gauges, 200px each (the Plus knobs have no LED ring).
-    Bottom 24px: the scrolling ticker band (strip_img is expected pre-rendered
-    at that band height by the daemon).
-    """
+
+def compose_real_strip(store, strip_img, dial_pairs, navigation=None):
+    """Compose the 800×100 Plus screen with navigation, gauges, and metrics."""
     band = 24
+    nav_height = 22 if navigation else 0
+    gauge_height = STRIP_H - band
     img = Image.new("RGB", (STRIP_W, STRIP_H), BG)
     for i, (mid, cfg) in enumerate(dial_pairs[:4]):
-        seg = draw_dial_segment(store, mid, cfg, STRIP_W // 4, STRIP_H - band)
-        img.paste(seg, (i * (STRIP_W // 4), 0))
+        seg = draw_dial_segment(store, mid, cfg, STRIP_W // 4, gauge_height - nav_height)
+        img.paste(seg, (i * (STRIP_W // 4), nav_height))
     band_img = strip_img if strip_img.height == band else strip_img.resize((STRIP_W, band))
     img.paste(band_img, (0, STRIP_H - band))
     d = ImageDraw.Draw(img)
     d.line([(0, STRIP_H - band), (STRIP_W, STRIP_H - band)], fill=(35, 38, 46))
+    if navigation:
+        theme = dial_pairs[0][1].get("theme", "neon") if dial_pairs else "neon"
+        offline = store.snapshot()["values"].get("eng.online") is False
+        draw_page_navigation(d, navigation, STRIP_W, nav_height, theme, inference_offline=offline)
     return img
 
 
 # --------------------------------------------------------------------------- strip
 
-def strip_items(store, metric_ids, h=STRIP_H, fit_width=None):
+def strip_items(store, metric_ids, h=STRIP_H, fit_width=None, theme="neon"):
     """Render the strip content. With fit_width, items are justified edge-to-edge."""
+    panel, border, accent, secondary = theme_colors(theme)
     compact = h <= 32
     f_val = _font(16 if compact else 34, bold=True)
     f_lab = _font(11 if compact else 15)
@@ -327,6 +462,8 @@ def strip_items(store, metric_ids, h=STRIP_H, fit_width=None):
         meta = CATALOG.get(mid) or {}
         text, raw, _ = _value_text(mid, store)
         color = threshold_color(mid, raw)
+        if color == BLUE:
+            color = accent
         lab = meta.get("label", mid).upper()
         unit = meta.get("unit", "")
         if unit and meta.get("kind") == "num":
@@ -341,19 +478,20 @@ def strip_items(store, metric_ids, h=STRIP_H, fit_width=None):
         if total < fit_width and segs:
             pad += (fit_width - total) // (2 * len(segs))
             total = fit_width
-    else:
-        total = max(total, STRIP_W * 2)
-    img = Image.new("RGB", (total, h), BG)
+    img = Image.new("RGB", (total, h), panel)
     d = ImageDraw.Draw(img)
-    x = (total - sum(s[4] + pad * 2 for s in segs) - 12 * max(0, len(segs) - 1)) // 2 if fit_width else 20
+    content = sum(segment[4] + pad for segment in segs) + 12 * max(0, len(segs) - 1) - pad
+    x = max(8, int((total - content) / 2))
+    d.line((0, 0, total - 1, 0), fill=border)
+    d.line((0, h - 1, 28, h - 1), fill=secondary)
     for i, (mid, lab, text, color, wv) in enumerate(segs):
         if compact:
-            d.text((x, (h - 11) // 2 + 1), lab, font=f_lab, fill=GREY)
+            d.text((x, (h - 11) // 2 + 1), lab, font=f_lab, fill=LABEL)
             lw = d.textlength(lab, font=f_lab) + 7
             d.text((x + lw, (h - 16) // 2), text, font=f_val, fill=color)
             x += wv + pad
         else:
-            d.text((x, 14), lab, font=f_lab, fill=GREY)
+            d.text((x, 14), lab, font=f_lab, fill=LABEL)
             d.text((x, 40), text, font=f_val, fill=color)
             x += wv + pad
         if i < len(segs) - 1:
@@ -362,9 +500,9 @@ def strip_items(store, metric_ids, h=STRIP_H, fit_width=None):
     return img
 
 
-def draw_strip(store, metric_ids, offset=0, page_name="", h=STRIP_H):
+def draw_strip(store, metric_ids, offset=0, page_name="", h=STRIP_H, theme="neon"):
     """Static (non-scrolling) strip: all items fit the 800px width, scaled down."""
-    base = strip_items(store, metric_ids, h=h, fit_width=STRIP_W)
+    base = strip_items(store, metric_ids, h=h, fit_width=STRIP_W, theme=theme)
     img = Image.new("RGB", (STRIP_W, h), BG)
     if base.width > STRIP_W:
         base = base.resize((STRIP_W, h), Image.LANCZOS)
@@ -374,31 +512,31 @@ def draw_strip(store, metric_ids, offset=0, page_name="", h=STRIP_H):
         f = _font(14)
         tw = d.textlength(page_name, font=f)
         d.rectangle([STRIP_W - tw - 20, 8, STRIP_W - 6, 30], fill=(30, 33, 40))
-        d.text((STRIP_W - tw - 13, 10), page_name, font=f, fill=GREY)
+        d.text((STRIP_W - tw - 13, 10), page_name, font=f, fill=LABEL)
     return img
 
 
 # --------------------------------------------------------------------------- deck mock (web UI)
 
-def compose_deck(store, page_cfg, scale=2):
-    """Composite mock of the whole deck for the config UI preview."""
-    ks = KEY_W * scale
-    gap = 8 * scale
-    cols, rows = 4, 2
-    dial_r_area = ks
-    body_w = cols * ks + (cols - 1) * gap
-    strip_h = int(STRIP_H * body_w / STRIP_W)
-    page_h = strip_h + gap + dial_r_area + gap + rows * (ks + gap) + 16 * scale
-    img = Image.new("RGB", (body_w, page_h), (18, 20, 26))
-    strip = draw_strip(store, page_cfg.get("strip", []), page_name=page_cfg.get("name", ""))
-    img.paste(strip.resize((body_w, strip_h)), (0, 0))
-    y = strip_h + gap
-    for i in range(4):
-        dial = draw_dial(store, page_cfg["dials"][i]["metric"], page_cfg["dials"][i], size=KEY_W)
-        img.paste(dial.resize((ks, ks)), (i * (ks + gap), y))
-    y += dial_r_area + gap
-    for i in range(8):
-        kcfg = page_cfg["keys"][i]
-        tile = draw_key(store, kcfg["metric"], kcfg, size=KEY_W)
-        img.paste(tile.resize((ks, ks)), ((i % 4) * (ks + gap), y + (i // 4) * (ks + gap)))
-    return img
+def compose_display(keys, strip, scale=1):
+    """Arrange the rendered LCD surfaces in the Plus's physical order."""
+    size, gap = KEY_W * scale, 8 * scale
+    width = 4 * size + 3 * gap
+    strip_height = round(width * STRIP_H / STRIP_W)
+    height = 2 * size + strip_height + 3 * gap
+    image = Image.new("RGB", (width, height), BG)
+    for i, key in enumerate(keys):
+        image.paste(key.resize((size, size), Image.Resampling.LANCZOS),
+                    ((i % 4) * (size + gap), (i // 4) * (size + gap)))
+    image.paste(strip.resize((width, strip_height), Image.Resampling.LANCZOS),
+                (0, 2 * (size + gap)))
+    return image
+
+
+def compose_deck(store, page_cfg, scale=2, navigation=None):
+    keys = [draw_key(store, item["metric"], themed(item, page_cfg))
+            for item in page_cfg["keys"]]
+    band = draw_strip(store, page_cfg.get("strip", []), h=24, theme=palette_for(page_cfg))
+    pairs = [(item["metric"], themed(item, page_cfg)) for item in page_cfg["dials"]]
+    strip = compose_real_strip(store, band, pairs, navigation)
+    return compose_display(keys, strip, scale)

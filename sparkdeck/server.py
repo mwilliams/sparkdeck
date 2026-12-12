@@ -4,11 +4,13 @@ import io
 import json
 import logging
 import urllib.parse
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import render
 from .catalog_api import catalog_payload
 from .config import KEY_STYLES
+from .panels import builtin_pages, page_navigation, visible_pages
 
 log = logging.getLogger("sparkdeck.server")
 
@@ -23,13 +25,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send(self, code, body, ctype="application/json", cache=False):
+    def _send(self, code, body, ctype="application/json", cache=False, etag=None):
         if isinstance(body, str):
             body = body.encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store" if not cache else "max-age=5")
+        self.send_header("Cache-Control", "no-cache" if etag else ("max-age=5" if cache else "no-store"))
+        if etag:
+            self.send_header("ETag", etag)
         self.end_headers()
         self.wfile.write(body)
 
@@ -40,14 +44,36 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/":
                 with open(UI_HTML_PATH, "rb") as f:
                     return self._send(200, f.read(), "text/html; charset=utf-8")
+            assets = {
+                "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+                "/app.css": ("app.css", "text/css; charset=utf-8"),
+                "/vendor/pico.min.css": ("vendor/pico.min.css", "text/css; charset=utf-8"),
+            }
+            if path in assets:
+                name, content_type = assets[path]
+                return self._send(200, Path(UI_HTML_PATH).parent.joinpath(name).read_bytes(),
+                                  content_type)
+            if path == "/api/live-frame":
+                frame = self.store.get_live_frame()
+                if frame is None:
+                    return self._send(503, b'{"error":"Waiting for a physical deck frame"}')
+                version, png = frame
+                etag = f'"{version}"'
+                if self.headers.get("If-None-Match") == etag:
+                    return self._send(304, b"", "image/png", etag=etag)
+                return self._send(200, png, "image/png", etag=etag)
             if path == "/api/catalog":
                 return self._send(200, json.dumps(catalog_payload(KEY_STYLES)).encode())
             if path == "/api/snapshot":
                 return self._send(200, json.dumps(self.store.snapshot()).encode())
+            if path == "/api/panels":
+                return self._send(200, json.dumps(builtin_pages(self.store.snapshot()["alerts"])))
             if path == "/api/config":
                 return self._send(200, json.dumps(self.config.get()).encode())
             if path == "/api/render":
                 return self._render(qs)
+        except (BrokenPipeError, ConnectionResetError):
+            return
         except Exception as e:
             log.exception("GET %s failed", path)
             return self._send(500, json.dumps({"error": str(e)}).encode())
@@ -75,10 +101,18 @@ class Handler(BaseHTTPRequestHandler):
             raw = qs["cfg"][0]
             raw += "=" * (-len(raw) % 4)
             cfg = json.loads(base64.urlsafe_b64decode(raw))
-        pages = self.config.get()["pages"]
-        page_cfg = pages[min(page, len(pages) - 1)]
+        alerts = self.store.snapshot()["alerts"]
+        pages = visible_pages(self.config.get(), alerts)
+        page = max(0, min(page, len(pages) - 1))
+        page_cfg = pages[page]
+        panel_id = qs.get("panel", [None])[0]
+        if panel_id is not None:
+            page_cfg = next((panel for panel in builtin_pages(alerts) if panel["panel_id"] == panel_id), None)
+            if page_cfg is None:
+                return self._send(404, b'{"error":"Unknown monitoring panel"}')
+            page = next((i for i, layout in enumerate(pages) if layout.get("panel_id") == panel_id), None)
         if kind == "key":
-            item = cfg or page_cfg["keys"][min(idx, 7)]
+            item = cfg or render.themed(page_cfg["keys"][min(idx, 7)], page_cfg)
             mid = item.get("metric", "sys.cpu")
             img = render.draw_key(self.store, mid, item)
         elif kind == "dial":
@@ -86,9 +120,18 @@ class Handler(BaseHTTPRequestHandler):
             img = render.draw_dial(self.store, item.get("metric", "sys.cpu"), item)
         elif kind == "strip":
             ids = cfg.get("metrics") if cfg else page_cfg.get("strip", [])
-            img = render.draw_strip(self.store, ids, page_name=page_cfg.get("name", ""))
+            img = render.draw_strip(self.store, ids, theme=render.palette_for(cfg or page_cfg))
         elif kind == "deck":
-            img = render.compose_deck(self.store, cfg or page_cfg)
+            layout = cfg or page_cfg
+            state = self.store.snapshot()["deck"]
+            if cfg is None and state.get("page") == layout.get("name"):
+                layout = {**layout, "keys": [
+                    {**item, "window": state["window"], "mode": state["mode"]}
+                    if item.get("style") in ("sparkline", "heatmap") else item
+                    for item in layout["keys"]
+                ]}
+            navigation = page_navigation(pages, page) if cfg is None and page is not None else None
+            img = render.compose_deck(self.store, layout, navigation=navigation)
         else:
             return self._send(400, b'{"error":"bad type"}')
         buf = io.BytesIO()

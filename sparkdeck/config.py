@@ -6,7 +6,7 @@ import time
 
 CONFIG_PATH = os.environ.get("SPARKDECK_CONFIG", os.path.expanduser("~/.config/sparkdeck/deck.json"))
 
-KEY_STYLES = ["number", "bar", "ring", "sparkline", "status", "text"]
+KEY_STYLES = ["number", "bar", "ring", "sparkline", "status", "text", "split", "heatmap", "uptime"]
 
 
 def _key(mid, style="number", **kw):

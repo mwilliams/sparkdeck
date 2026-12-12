@@ -24,8 +24,18 @@ or restrict access with a firewall.
 Run without `--mock` to use a connected Stream Deck Plus. The user running
 SparkDeck needs permission to access the device through libusb. Docker users
 can build the included Dockerfile and grant the container USB access.
-Dial readings are displayed as gauges. Dial presses and turns are not bound
-to actions.
+Dial gauges appear on the touch strip above each physical control.
+
+## Web editor
+
+The live view mirrors the last key and touchscreen images successfully sent
+to a physical Stream Deck. In the layout editor, drag keys to swap them or
+use the key inspector's position menu. Drag pages to reorder them or use
+the arrow buttons. Each page can override the preset background, border,
+accent, and detail colors. Changes reach the physical deck after saving.
+
+The editor uses a vendored copy of Pico CSS. Its license is in
+`ui/vendor/PICO-LICENSE.md`.
 
 ## Configuration
 
@@ -44,3 +54,35 @@ in `sparkdeck/render.py`, the HTTP API in `sparkdeck/server.py`, and the editor
 in `ui/index.html`. Inspect key and strip PNGs through `GET /api/render` before
 testing on hardware. Keep the touch strip static. For device changes, include
 the tested hardware model and whether you exercised the pyusb transport.
+
+## Live monitoring
+
+Choose Neon Grid, Amber Terminal, or Glacier per editable page. A split key
+shows two metrics. A heatmap shows the peak in each of twelve time buckets,
+with darker empty buckets for periods without samples. History accumulates
+in memory while SparkDeck is running.
+
+On Stream Deck Plus, turn the first dial to browse pages and press it to
+return to the first page. Turn the second dial for a 1, 5, or 15 minute chart
+window and press it to cycle live, peak, and average values. Press the fourth
+dial, or an Active Alerts key, to open the Alerts page. Turn the fourth dial
+to adjust brightness and press it again to return from Alerts. Turn the
+third dial to preview themes across pages, and press it to restore saved
+themes. Dial theme and brightness adjustments are temporary. The web editor's Monitoring panels list previews the built-in pages. Select a
+panel and use Remove page to exclude it from the physical dial after saving.
+Restore a panel individually or use Restore default panels to bring all of
+them back without changing editable pages.
+
+The Inference page shows a static overview strip and an engine health tile.
+The tile checks TensorFold directly and shows uptime from its process-start
+metric. Set `SPARKDECK_INFERENCE_URL` if the engine is on a different address.
+Latency p95 remains available in the metric picker when sparkDash supplies it. GPU headroom
+uses the 70 °C warning point and the reported power limit. On systems with
+`nvidia-smi`, SparkDeck can also read driver clock-limit reasons. An
+NVIDIA CDI-enabled Docker installation can expose those readings with
+`--device nvidia.com/gpu=all`. Unsupported readings appear as dashes.
+
+Network probe failure rate and jitter cover up to the last 60 gateway probes.
+Disk Pressure tracks the filesystem containing the config directory by default.
+Set `SPARKDECK_DISK_PATH` to monitor a different mounted path. The fill estimate
+needs at least five minutes of observations and 64 MiB of net growth.

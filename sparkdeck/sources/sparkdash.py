@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import threading
 
@@ -79,11 +80,32 @@ def feed_snapshot(store, msg):
     busy = bool(llm.get("decodeActive")) or bool(llm.get("prefillActive")) or (llm.get("requestsRunning") or 0) > 0
     store.set("eng.decode", busy)
 
+    latency_samples = llm.get("requestLatencySamplesSeconds")
+    if isinstance(latency_samples, list):
+        samples = sorted(v for v in latency_samples
+                         if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0)
+    else:
+        samples = []
+    p95 = samples[math.ceil(len(samples) * .95) - 1] if samples else _scalar(llm.get("requestLatencyP95Seconds"))
+    store.set("eng.latency_p95", p95)
+
     gpu = m.get("gpu") or {}
     for mid, key in [("sys.gpu", "usage"), ("sys.gputemp", "temperature"), ("sys.gpupower", "power")]:
         v = _scalar(gpu.get(key))
         if v is not None:
             store.set(mid, v)
+    temp = _scalar(gpu.get("temperature"))
+    power = _scalar(gpu.get("power"))
+    driver_limit, driver_throttle = store.driver_gpu
+    power_limit = _scalar(gpu.get("powerLimit")) or driver_limit
+    store.set("sys.thermalhead", 70 - temp if temp is not None else None)
+    store.set("sys.gpulimit", power_limit)
+    store.set("sys.powerhead", power_limit - power
+              if power_limit is not None and power is not None else None)
+    throttle = gpu.get("throttleReasons")
+    if isinstance(throttle, list):
+        throttle = ", ".join(str(reason) for reason in throttle) or "No active limits"
+    store.set_text("sys.throttle", throttle if isinstance(throttle, str) else driver_throttle)
     cpu = m.get("cpu") or {}
     for mid, key in [("sys.cpu", "usage"), ("sys.cputemp", "temperature"), ("sys.cpuw", "draw")]:
         v = _scalar(cpu.get(key))

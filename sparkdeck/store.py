@@ -1,4 +1,5 @@
 """Metric catalog + thread-safe value store with history for sparklines."""
+import math
 import threading
 import time
 from collections import deque
@@ -40,8 +41,34 @@ METRICS = [
     dict(id="gw.since",      group="Hermes", label="Up since",      unit="",    lo=0, hi=1,   kind="text"),
 ]
 
+for metric, group, label, unit, hi in [
+    ("eng.latency_p95", "Engine", "Latency p95", "s", 30),
+    ("sys.thermalhead", "Spark", "Thermal margin", "°C", 40),
+    ("sys.gpulimit", "Spark", "GPU limit", "W", 150),
+    ("sys.powerhead", "Spark", "Power margin", "W", 100),
+    ("gw.jitter", "Hermes", "Probe jitter", "ms", 100),
+    ("gw.failure", "Hermes", "Probe failure", "", 1),
+    ("gw.failrate", "Hermes", "Probe failures", "%", 100),
+    ("disk.free", "Disk", "Disk free", "GiB", 1000),
+    ("disk.used", "Disk", "Disk used", "%", 100),
+    ("disk.read", "Disk", "Disk read", "MiB/s", 500),
+    ("disk.write", "Disk", "Disk write", "MiB/s", 500),
+    ("disk.iowait", "Disk", "I/O wait", "%", 100),
+    ("disk.hours", "Disk", "Until full", "h", 72),
+    ("alert.count", "Alerts", "Active alerts", "", 5),
+]:
+    METRICS.append(dict(id=metric, group=group, label=label, unit=unit, lo=0, hi=hi,
+                        kind="num", fmt="%.0f" if metric == "alert.count" else "%.1f"))
+METRICS.append(dict(id="sys.throttle", group="Spark", label="GPU throttle", unit="", kind="text"))
+
+METRICS.extend([
+    dict(id="eng.online", group="Engine", label="Inference", unit="", kind="bool",
+         texts={"on": "ONLINE", "off": "OFFLINE"}),
+    dict(id="eng.uptime", group="Engine", label="Engine uptime", unit="", kind="text"),
+])
+
 CATALOG = {m["id"]: m for m in METRICS}
-HISTORY_LEN = 120
+HISTORY_LEN = 3600
 
 
 class Store:
@@ -51,6 +78,11 @@ class Store:
         self.texts = {}           # id -> display text override
         self.history = {m["id"]: deque(maxlen=HISTORY_LEN) for m in METRICS}
         self.updated_at = 0.0
+        self.started_at = time.time()
+        self.alerts = []
+        self.deck_state = {}
+        self.live_frame = None
+        self.driver_gpu = (None, None)
         self.sparkdash_connected = False
 
     def set(self, mid, value):
@@ -58,7 +90,13 @@ class Store:
             self.values[mid] = value
             h = self.history.get(mid)
             if h is not None and isinstance(value, (int, float)):
-                h.append(float(value))
+                if math.isfinite(value):
+                    now = time.monotonic()
+                    sample = (now, float(value))
+                    if h and int(h[-1][0]) == int(now):
+                        h[-1] = sample
+                    else:
+                        h.append(sample)
 
     def set_text(self, mid, text):
         with self._lock:
@@ -71,11 +109,39 @@ class Store:
                 "texts": dict(self.texts),
                 "sparkdash": self.sparkdash_connected,
                 "updated_at": self.updated_at,
+                "started_at": self.started_at,
+                "alerts": list(self.alerts),
+                "deck": dict(self.deck_state),
             }
 
-    def hist(self, mid):
+    def series(self, mid, seconds):
+        cutoff = time.monotonic() - seconds
         with self._lock:
-            return list(self.history.get(mid, ()))
+            return [(stamp, value) for stamp, value in self.history.get(mid, ()) if stamp >= cutoff]
+
+    def hist(self, mid, seconds=60):
+        return [value for _, value in self.series(mid, seconds)]
+
+    def set_alerts(self, alerts):
+        with self._lock:
+            self.alerts = alerts
+            self.values["alert.count"] = len(alerts)
+
+    def set_driver_gpu(self, limit, throttle):
+        with self._lock:
+            self.driver_gpu = limit, throttle
+
+    def publish_live_frame(self, frame):
+        with self._lock:
+            self.live_frame = (time.time_ns(), frame)
+
+    def get_live_frame(self):
+        with self._lock:
+            return self.live_frame
+
+    def set_deck_state(self, state):
+        with self._lock:
+            self.deck_state = state
 
     def mark(self):
         self.updated_at = time.time()

@@ -167,12 +167,16 @@ class PyUsbTransport(Transport):
             if not self._open or self._ep_in is None:
                 raise TransportError("Device not open / no IN endpoint.")
             try:
-                data = self._dev.read(self._ep_in.bEndpointAddress, length, 10)
+                # The Plus can send a full interrupt packet even though the
+                # library only decodes the short control-report prefix.
+                packet_size = self._ep_in.wMaxPacketSize & 0x7ff
+                data = self._dev.read(self._ep_in.bEndpointAddress, max(length, packet_size), 10)
             except usb.core.USBError as e:
                 # The 1.x StreamDeck base class CLOSES the device on any
                 # TransportError from read — only a true disconnect (ENODEV)
                 # deserves that. Treat everything else as "no report yet".
-                if e.errno in (110, 12, 4, 71, 32, 5):  # timeout/EINTR/EPROTO/EPIPE/EIO
+                if e.errno in (110, 12, 4, 71, 32, 5, 11, 75):  # transient interrupt-read failures
                     return None
-                raise TransportError(str(e))
-            return bytes(data)
+                log.warning("Stream Deck USB read failed at %s: %s", self._path, e)
+                raise TransportError(str(e)) from e
+            return bytes(data[:length]) if data else None
