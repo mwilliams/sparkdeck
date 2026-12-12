@@ -58,20 +58,20 @@ the tested hardware model and whether you exercised the pyusb transport.
 ## Live monitoring
 
 Choose Neon Grid, Amber Terminal, or Glacier per editable page. A split key
-shows two metrics. A heatmap shows the peak in each of twelve time buckets,
+shows two metrics. Numeric keys can also use rising segments, a needle gauge,
+or a fill meter. Press a key on the physical deck to cycle compatible views
+for that metric without changing the saved style. Use yellow and red thresholds
+in the key editor to tune the color ramp for your own workload. A heatmap shows the peak in each of twelve time buckets,
 with darker empty buckets for periods without samples. History accumulates
 in memory while SparkDeck is running.
 
-On Stream Deck Plus, turn the first dial to browse pages and press it to
-return to the first page. Turn the second dial for a 1, 5, or 15 minute chart
-window and press it to cycle live, peak, and average values. Press the fourth
-dial, or an Active Alerts key, to open the Alerts page. Turn the fourth dial
-to adjust brightness and press it again to return from Alerts. Turn the
-third dial to preview themes across pages, and press it to restore saved
-themes. Dial theme and brightness adjustments are temporary. The web editor's Monitoring panels list previews the built-in pages. Select a
-panel and use Remove page to exclude it from the physical dial after saving.
-Restore a panel individually or use Restore default panels to bring all of
-them back without changing editable pages.
+On Stream Deck Plus, turn the first dial to browse pages and press it to return
+to the first page. Use Previous and Next in the web editor's Live deck section
+to change the physical deck page from your browser. The second dial controls
+the chart window and display mode, the third previews themes, and the fourth
+adjusts brightness. Press dial three or four to restore its saved setting.
+All pages share the same editor, including the default monitoring layouts.
+Use Restore missing defaults to recover removed monitoring pages.
 
 The Inference page shows a static overview strip and an engine health tile.
 The tile checks TensorFold directly and shows uptime from its process-start

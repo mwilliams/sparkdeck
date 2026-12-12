@@ -11,3 +11,5 @@ HANDOVER.md
 .agents/
 .codex/
 .aws/
+
+.local/
