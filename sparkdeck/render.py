@@ -14,7 +14,7 @@ FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 GREEN = (34, 197, 94)
-AMBER = (245, 158, 11)
+AMBER = (255, 214, 77)
 RED = (239, 68, 68)
 BLUE = (56, 152, 236)
 GREY = (130, 138, 150)
@@ -86,38 +86,46 @@ def _fmt(value, spec):
     return f"{value:g}"
 
 
-def threshold_color(mid, value, custom=None):
-    if custom:
-        c = custom.lstrip("#")
-        if len(c) == 6:
-            try:
-                return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
-            except ValueError:
-                pass
-    meta = CATALOG.get(mid) or {}
+def blend(a, b, fraction):
+    fraction = max(0.0, min(1.0, fraction))
+    return tuple(round(x + (y - x) * fraction) for x, y in zip(a, b))
+
+
+def metric_limits(mid, cfg=None):
+    meta = CATALOG.get(mid, {})
+    cfg = cfg or {}
+    warn, critical = cfg.get("warn", meta.get("warn")), cfg.get("critical", meta.get("alert"))
+    invert = meta.get("invert", False)
+    if not all(isinstance(value, (int, float)) and math.isfinite(value)
+               for value in (warn, critical)) or (warn <= critical if invert else warn >= critical):
+        warn, critical = meta.get("warn"), meta.get("alert")
+    return warn, critical, invert
+
+
+def threshold_color(mid, value, custom=None, cfg=None):
     if value is None:
         return GREY
-    warn, alert, invert = meta.get("warn"), meta.get("alert"), meta.get("invert")
-    if warn is None:
+    if isinstance(custom, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", custom):
+        return tuple(int(custom[i:i + 2], 16) for i in (1, 3, 5))
+    warn, critical, invert = metric_limits(mid, cfg)
+    if warn is None or critical is None or not isinstance(value, (int, float)):
         return BLUE
-    try:
-        v = float(value)
-    except (TypeError, ValueError):
-        return BLUE
-    if invert:  # lower is worse
-        if alert is not None and v <= alert:
-            return RED
-        return AMBER if v <= warn else GREEN
-    if alert is not None and v >= alert:
-        return RED
-    return AMBER if v >= warn else GREEN
+    sign = -1 if invert else 1
+    v, warn, critical = value * sign, warn * sign, critical * sign
+    if v >= warn:
+        return blend(AMBER, RED, (v - warn) / (critical - warn))
+    return blend(GREEN, AMBER, 1 + (v - warn) / (critical - warn))
+
+
+def metric_color(mid, value, cfg, accent):
+    color = threshold_color(mid, value, cfg.get("color"), cfg)
+    return accent if color == BLUE and not cfg.get("color") else color
 
 
 def _value_text(mid, store, cfg=None):
-    texts = store.texts if hasattr(store, "texts") else {}
     with store._lock:
-        raw = dict(store.values).get(mid)
-        txt = dict(store.texts).get(mid)
+        raw = store.values.get(mid)
+        txt = store.texts.get(mid)
     override = (cfg or {}).get("text")
     if override:
         return override, raw, txt
@@ -166,6 +174,56 @@ def _key_fraction(raw, meta, cfg):
     return max(0.0, min(1.0, (float(raw) - lo) / max(hi - lo, 1e-9)))
 
 
+def draw_load_indicator(draw, mid, raw, text, unit, style, cfg, s, panel, border, accent):
+    meta = CATALOG.get(mid, {})
+    numeric = isinstance(raw, (int, float)) and math.isfinite(raw)
+    fraction = _key_fraction(raw, meta, cfg) if numeric else 0
+    color = metric_color(mid, raw, cfg, accent)
+    if style == "fill":
+        x0, y0, x1, y1 = (value * s for value in (14, 36, 106, 101))
+        draw.rounded_rectangle((x0, y0, x1, y1), radius=7*s,
+                               fill=blend(panel, BG, .45), outline=border)
+        top = y1 - (y1 - y0 - 4*s) * fraction
+        if fraction > 0:
+            for y in range(round(top), round(y1 - 2*s)):
+                depth = (y - top) / max(y1 - top, 1)
+                draw.line((x0 + 2*s, y, x1 - 2*s, y),
+                          fill=blend(color, panel, .35 + .5*depth))
+            draw.line((x0 + 2*s, top, x1 - 2*s, top), fill=color, width=max(1, round(2*s)))
+        center = 67
+    elif style == "needle":
+        cx, cy, radius = 60*s, 80*s, 38*s
+        bounds = (cx-radius, cy-radius, cx+radius, cy+radius)
+        draw.arc(bounds, 180, 360, fill=border, width=max(1, round(6*s)))
+        if fraction > 0:
+            draw.arc(bounds, 180, 180+180*fraction, fill=color, width=max(1, round(5*s)))
+        for tick in range(9):
+            angle = math.pi * (1 + tick/8)
+            points = tuple((cx + math.cos(angle)*r*s, cy + math.sin(angle)*r*s) for r in (32, 35))
+            draw.line(points, fill=LABEL)
+        if numeric:
+            angle = math.pi * (1 + fraction)
+            tip = cx + math.cos(angle)*30*s, cy + math.sin(angle)*30*s
+            draw.line((cx, cy, *tip), fill=color, width=max(1, round(2*s)))
+            draw.ellipse((cx-3*s, cy-3*s, cx+3*s, cy+3*s), fill=color)
+        center = 96
+    else:
+        for i in range(10):
+            x, height = (13 + i*9.5)*s, (12 + i*3)*s
+            top, bottom = 102*s - height, 102*s
+            lit = fraction > i/10
+            shade = blend(color, panel, .35) if lit else blend(border, panel, .25)
+            draw.rounded_rectangle((x, top, x+6*s, bottom), radius=s, fill=shade)
+            if lit:
+                draw.line((x+s, top+s, x+5*s, top+s), fill=color, width=max(1, round(2*s)))
+        center = 47
+    value = text + (unit if unit == "%" else f" {unit}" if unit else "")
+    value, font = _fit_text(draw, value, 94*s, round((23 if style == "needle" else 30)*s), bold=True)
+    if style == "fill":
+        draw.text((60*s, center*s + s), value, font=font, fill=BG, anchor="mm")
+    draw.text((60*s, center*s), value, font=font, fill=WHITE, anchor="mm")
+
+
 # --------------------------------------------------------------------------- keys
 
 def draw_key(store, mid, cfg=None, size=KEY_W):
@@ -175,15 +233,17 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
     d = ImageDraw.Draw(img)
     label = cfg.get("label") or (CATALOG.get(mid) or {}).get("label", mid or "Metric")
     text, raw, _ = _value_text(mid, store, cfg)
-    color = threshold_color(mid, raw, cfg.get("color"))
     unit = (CATALOG.get(mid) or {}).get("unit", "")
 
     s = size / KEY_W
     panel, border, accent, secondary = theme_colors(cfg.get("theme"))
-    if color == BLUE and not cfg.get("color"):
-        color = accent
+    color = metric_color(mid, raw, cfg, accent)
     d.polygon([(3*s, 3*s), (105*s, 3*s), (117*s, 15*s), (117*s, 117*s),
                (15*s, 117*s), (3*s, 105*s)], fill=panel, outline=border)
+    for y in range(round(31*s), round(108*s)):
+        edge = max(7*s, y - 97*s)
+        d.line((edge, y, size - 7*s, y),
+               fill=blend(panel, (4, 8, 13), (y / s - 31) / 117))
     d.line([(6*s, 37*s), (6*s, 26*s), (17*s, 26*s)],
            fill=secondary, width=max(1, round(2*s)))
     d.line([(102*s, 114*s), (114*s, 114*s), (114*s, 101*s)], fill=secondary)
@@ -208,22 +268,26 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
         value, font = _fit_text(d, uptime if status == "ONLINE" else "—", 102*s,
                                 round(24*s), bold=True)
         d.text((size/2, 92*s), value, font=font, fill=WHITE, anchor="mm")
+    elif style in ("segments", "needle", "fill"):
+        draw_load_indicator(d, mid, raw, text, unit, style, cfg, s, panel, border, accent)
     elif style == "heatmap":
         window = cfg.get("window", 60)
         seconds = window if window in (60, 300, 900) else 60
         buckets = [None] * 12
+        invert = metric_limits(mid, cfg)[2]
         cutoff = time.monotonic() - seconds
         for stamp, value in store.series(mid, seconds):
             index = min(11, max(0, int((stamp - cutoff) * 12 / seconds)))
-            fraction = _key_fraction(value, CATALOG.get(mid, {}), cfg)
-            buckets[index] = max(buckets[index] or 0, fraction)
+            current = buckets[index]
+            if current is None or (value < current if invert else value > current):
+                buckets[index] = value
         value, font = _fit_text(d, text, size - 16*s, int(31*s), bold=True)
         d.text((size/2, 36*s), value, font=font, fill=color, anchor="mt")
-        for i, fraction in enumerate(buckets):
-            shade = border if fraction is None else tuple(
-                round(base + (top - base) * (0.15 + 0.85 * fraction))
-                for base, top in zip(panel, accent))
-            d.rectangle(((8+i*9)*s, 78*s, (14+i*9)*s, 91*s), fill=shade)
+        for i, sample in enumerate(buckets):
+            shade = border if sample is None else metric_color(mid, sample, cfg, accent)
+            if sample is not None and metric_limits(mid, cfg)[0] is None:
+                shade = blend(panel, shade, .25 + .75 * _key_fraction(sample, CATALOG.get(mid, {}), cfg))
+            d.rounded_rectangle(((8+i*9)*s, 78*s, (14+i*9)*s, 91*s), radius=s, fill=shade)
         mode = cfg.get("mode", "live")
         d.text((size/2, 98*s), f"{seconds//60}M · {mode.upper()}",
                font=_font(max(8, int(11*s))), fill=LABEL, anchor="mt")
@@ -250,15 +314,19 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
             start, end = ((106 - 92 * frac, 106) if cfg.get("direction") == "left"
                           else (14, 14 + 92 * frac))
             d.rounded_rectangle((start * s, 92 * s, end * s, 104 * s),
-                                radius=6 * s, fill=color)
+                                radius=6 * s, fill=blend(color, panel, .24))
+            d.line((start*s, 94*s, end*s, 94*s), fill=color, width=max(1, round(2*s)))
     elif style == "ring" and isinstance(raw, (int, float)):
         meta = CATALOG.get(mid) or {}
         frac = _key_fraction(raw, meta, cfg)
-        cx, cy, r = size / 2, 62 * s, 32 * s
+        cx, cy, r = size / 2, 65 * s, 31 * s
         d.arc([cx - r, cy - r, cx + r, cy + r], 135, 405, fill=(40, 44, 52), width=int(9 * s))
         end = 135 + 270 * frac
         if frac > 0.005:
-            d.arc([cx - r, cy - r, cx + r, cy + r], 135, end, fill=color, width=int(9 * s))
+            d.arc([cx - r, cy - r, cx + r, cy + r], 135, end,
+                  fill=blend(color, panel, .25), width=max(1, round(9*s)))
+            d.arc([cx - r, cy - r, cx + r, cy + r], 135, end,
+                  fill=color, width=max(1, round(3*s)))
         text, f = _fit_text(d, text, 49 * s, int(26 * s), bold=True)
         tw = d.textlength(text, font=f)
         d.text((cx - tw / 2, cy - 14 * s), text, font=f, fill=WHITE)
@@ -282,18 +350,29 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
                 x = 8 * s + (size - 16 * s) * i / (n - 1)
                 y = 106 * s - (45 * s) * (v - lo) / max(hi - lo, 1e-9)
                 pts.append((x, y))
-            d.polygon([(pts[0][0], 107 * s), *pts, (pts[-1][0], 107 * s)],
-                      fill=tuple(int(channel * 0.28) + 12 for channel in color))
-            d.line(pts, fill=color, width=max(1, round(2 * s)))
+            trace = [(start, end, metric_color(mid, sample, cfg, accent))
+                     for start, end, sample in zip(pts, pts[1:], hist[1:])]
+            for start, end, shade in trace:
+                d.polygon((start, end, (end[0], 107*s), (start[0], 107*s)),
+                          fill=blend(panel, shade, .24))
+            for limit, shade in zip(metric_limits(mid, cfg)[:2], (AMBER, RED)):
+                if limit is not None and lo <= limit <= hi:
+                    y = 106*s - 45*s*(limit-lo)/max(hi-lo, 1e-9)
+                    for x in range(round(8*s), round(size-8*s), max(2, round(7*s))):
+                        d.line((x, y, x+3*s, y), fill=blend(panel, shade, .45))
+            for start, end, shade in trace:
+                d.line((*start, *end), fill=shade, width=max(1, round(2*s)))
     elif style == "status":
-        meta = CATALOG.get(mid) or {}
-        on = bool(raw)
-        scolor = GREEN if on else RED
-        if raw is None:
-            scolor = GREY
-        d.ellipse([18 * s, 52 * s, 34 * s, 68 * s], fill=scolor)
-        text, f = _fit_text(d, text, size - 52 * s, int(20 * s), bold=True)
-        d.text((42 * s, 50 * s), text, font=f, fill=WHITE)
+        status_color = GREY if raw is None else GREEN if raw else RED
+        face = blend(panel, status_color, .12)
+        outline = blend(border, status_color, .35)
+        d.rounded_rectangle((11*s, 39*s, 109*s, 106*s), radius=9*s,
+                            fill=face, outline=outline)
+        value, font = _fit_text(d, text, 88*s, round(39*s), bold=True)
+        left, _, right, _ = d.textbbox((0, 0), value, font=font, anchor="mm")
+        x = size/2 - (left + right)/2
+        d.text((x, 66*s), value, font=font, fill=WHITE, anchor="mm")
+        d.rounded_rectangle((45*s, 91*s, 75*s, 95*s), radius=2*s, fill=status_color)
     elif style == "text":
         size_px = int(19 * s)
         words = str(text).split()
@@ -340,9 +419,7 @@ def draw_dial(store, mid, cfg=None, size=KEY_W):
     d = ImageDraw.Draw(img)
     meta = CATALOG.get(mid) or {}
     text, raw, _ = _value_text(mid, store, cfg)
-    color = threshold_color(mid, raw, cfg.get("color"))
-    if color == BLUE:
-        color = accent
+    color = metric_color(mid, raw, cfg, accent)
     frac = 0.0
     if raw is not None and isinstance(raw, (int, float)):
         frac = max(0.0, min(1.0, (float(raw) - meta.get("lo", 0)) /
@@ -377,9 +454,7 @@ def draw_dial_segment(store, mid, cfg=None, width=STRIP_W // 4, height=STRIP_H):
     d = ImageDraw.Draw(img)
     meta = CATALOG.get(mid) or {}
     text, raw, _ = _value_text(mid, store, cfg)
-    color = threshold_color(mid, raw, cfg.get("color"))
-    if color == BLUE:
-        color = accent
+    color = metric_color(mid, raw, cfg, accent)
     frac = 0.0
     if raw is not None and isinstance(raw, (int, float)):
         frac = max(0.0, min(1.0, (float(raw) - meta.get("lo", 0)) /
@@ -533,10 +608,14 @@ def compose_display(keys, strip, scale=1):
     return image
 
 
+def draw_touchscreen(store, page_cfg, navigation=None):
+    band = draw_strip(store, page_cfg.get("strip", []), h=24, theme=palette_for(page_cfg))
+    pairs = [(item["metric"], themed(item, page_cfg)) for item in page_cfg["dials"]]
+    return compose_real_strip(store, band, pairs, navigation)
+
+
 def compose_deck(store, page_cfg, scale=2, navigation=None):
     keys = [draw_key(store, item["metric"], themed(item, page_cfg))
             for item in page_cfg["keys"]]
-    band = draw_strip(store, page_cfg.get("strip", []), h=24, theme=palette_for(page_cfg))
-    pairs = [(item["metric"], themed(item, page_cfg)) for item in page_cfg["dials"]]
-    strip = compose_real_strip(store, band, pairs, navigation)
+    strip = draw_touchscreen(store, page_cfg, navigation)
     return compose_display(keys, strip, scale)

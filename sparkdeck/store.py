@@ -21,10 +21,10 @@ METRICS = [
     dict(id="eng.slots",     group="Engine", label="Lanes",         unit="",    lo=0, hi=1,   kind="text"),
     dict(id="eng.decode",    group="Engine", label="Activity",      unit="",    lo=0, hi=1,   kind="bool",
          texts={"on": "DECODING", "off": "IDLE"}),
-    dict(id="sys.gpu",       group="Spark",  label="GPU",           unit="%",   lo=0, hi=100, kind="num", fmt="%.0f"),
+    dict(id="sys.gpu",       group="Spark",  label="GPU",           unit="%",   lo=0, hi=100, kind="num", fmt="%.0f", warn=75, alert=95),
     dict(id="sys.gputemp",   group="Spark",  label="GPU temp",      unit="C",   lo=0, hi=100, kind="num", fmt="%.0f", warn=70, alert=85),
     dict(id="sys.gpupower",  group="Spark",  label="GPU power",     unit="W",   lo=0, hi=140, kind="num", fmt="%.0f"),
-    dict(id="sys.cpu",       group="Spark",  label="CPU",           unit="%",   lo=0, hi=100, kind="num", fmt="%.0f"),
+    dict(id="sys.cpu",       group="Spark",  label="CPU",           unit="%",   lo=0, hi=100, kind="num", fmt="%.0f", warn=75, alert=95),
     dict(id="sys.cputemp",   group="Spark",  label="CPU temp",      unit="C",   lo=0, hi=100, kind="num", fmt="%.0f", warn=70, alert=85),
     dict(id="sys.cpuw",      group="Spark",  label="CPU power",     unit="W",   lo=0, hi=65,  kind="num", fmt="%.0f"),
     dict(id="sys.mem",       group="Spark",  label="Memory",        unit="%",   lo=0, hi=100, kind="num", fmt="%.0f", warn=85, alert=95),
@@ -55,10 +55,10 @@ for metric, group, label, unit, hi in [
     ("disk.write", "Disk", "Disk write", "MiB/s", 500),
     ("disk.iowait", "Disk", "I/O wait", "%", 100),
     ("disk.hours", "Disk", "Until full", "h", 72),
-    ("alert.count", "Alerts", "Active alerts", "", 5),
 ]:
     METRICS.append(dict(id=metric, group=group, label=label, unit=unit, lo=0, hi=hi,
-                        kind="num", fmt="%.0f" if metric == "alert.count" else "%.1f"))
+                        kind="num", fmt="%.1f"))
+next(metric for metric in METRICS if metric["id"] == "disk.used").update(warn=80, alert=95)
 METRICS.append(dict(id="sys.throttle", group="Spark", label="GPU throttle", unit="", kind="text"))
 
 METRICS.extend([
@@ -79,7 +79,7 @@ class Store:
         self.history = {m["id"]: deque(maxlen=HISTORY_LEN) for m in METRICS}
         self.updated_at = 0.0
         self.started_at = time.time()
-        self.alerts = []
+        self.page_steps = 0
         self.deck_state = {}
         self.live_frame = None
         self.driver_gpu = (None, None)
@@ -110,7 +110,6 @@ class Store:
                 "sparkdash": self.sparkdash_connected,
                 "updated_at": self.updated_at,
                 "started_at": self.started_at,
-                "alerts": list(self.alerts),
                 "deck": dict(self.deck_state),
             }
 
@@ -122,10 +121,17 @@ class Store:
     def hist(self, mid, seconds=60):
         return [value for _, value in self.series(mid, seconds)]
 
-    def set_alerts(self, alerts):
+    def queue_page_step(self, step):
         with self._lock:
-            self.alerts = alerts
-            self.values["alert.count"] = len(alerts)
+            if self.deck_state.get("backend") != "real":
+                return False
+            self.page_steps += step
+            return True
+
+    def take_page_steps(self):
+        with self._lock:
+            steps, self.page_steps = self.page_steps, 0
+            return steps
 
     def set_driver_gpu(self, limit, throttle):
         with self._lock:

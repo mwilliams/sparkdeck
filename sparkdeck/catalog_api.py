@@ -1,9 +1,11 @@
 """Catalog JSON for the config UI (metric definitions + current values)."""
+from .config import key_style_choices
 from .store import METRICS
 
 
 def catalog_payload(key_styles):
     return {
-        "metrics": [{k: v for k, v in m.items()} for m in METRICS],
+        "metrics": [{**metric, "styles": key_style_choices(metric["id"], metric["kind"])}
+                    for metric in METRICS],
         "key_styles": key_styles,
     }

@@ -5,14 +5,14 @@ import os
 import threading
 import time
 
-from .config import Config
+from .config import Config, cycle_key_style
 from .deck import MockDeck, RealDeck, open_deck
 from .render import STRIP_H, THEME_LABELS, draw_key, draw_strip, palette_for, themed
 from .server import serve
 from .sources.host import DiskSource, GatewaySource, GpuSource, InferenceSource, ProcSource
 from .sources.sparkdash import SparkdashClient
-from .store import Store
-from .panels import Alerts, MODES, WINDOWS, page_navigation, visible_pages
+from .store import CATALOG, Store
+from .panels import MODES, WINDOWS, page_navigation
 
 log = logging.getLogger("sparkdeck")
 
@@ -25,9 +25,13 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
     next_retry = 0
     theme_preview = None
     brightness_preview = None
-    return_from_alerts = 0
     feedback, feedback_until = "", 0
     themes = tuple(THEME_LABELS)
+    key_views = {}
+
+    def key_identity(index, slot, layout, item):
+        return (index, slot, layout.get("panel_id") or layout["name"], item["metric"], item["style"])
+
     while True:
         try:
             if not force_mock and deck.name == "mock" and time.monotonic() >= next_retry:
@@ -37,13 +41,15 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                     next_retry = time.monotonic() + 5
             config.load()
             cfg = config.get()
-            pages = visible_pages(cfg, store.snapshot()["alerts"])
-            alerts_page = next((i for i, layout in enumerate(pages)
-                                if layout.get("panel_id") == "alerts"), None)
+            pages = cfg["pages"]
             if page is None:
                 startup = os.environ.get("SPARKDECK_START_PAGE")
                 page = next((i for i, layout in enumerate(pages) if layout["name"] == startup), 0)
             page = min(page, len(pages) - 1)
+            steps = store.take_page_steps()
+            if steps and deck.name == "real":
+                page = (page + steps) % len(pages)
+                feedback = ""
             while deck.events is not None and not deck.events.empty():
                 kind, index, value = deck.events.get()
                 if not value:
@@ -78,34 +84,30 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                         theme_preview = None
                         feedback = THEME_LABELS[saved_theme]
                     elif index == 3:
-                        if alerts_page is None:
-                            feedback = "Alerts page removed"
-                        elif page == alerts_page:
-                            page = min(return_from_alerts, len(pages) - 1)
-                            if page == alerts_page:
-                                page = 0
-                            feedback = ""
-                        else:
-                            return_from_alerts, page = page, alerts_page
-                            feedback = ""
-                elif kind == "key" and pages[page]["keys"][index]["metric"] == "alert.count":
-                    if alerts_page is None:
-                        feedback = "Alerts page removed"
-                    elif page != alerts_page:
-                        return_from_alerts, page = page, alerts_page
-                        feedback = ""
+                        brightness_preview = None
+                        feedback = f"Brightness {cfg.get('brightness', 90)}%"
+                elif kind == "key" and 0 <= index < len(pages[page]["keys"]):
+                    layout = pages[page]
+                    item = layout["keys"][index]
+                    identity = key_identity(page, index, layout, item)
+                    current = key_views.get(identity, item["style"])
+                    style = cycle_key_style(item, CATALOG.get(item["metric"], {}).get("kind"), current)
+                    key_views[identity] = style
+                    feedback = f"Key {index + 1}: {style.title()}"
                 feedback_until = time.monotonic() + 2.5
             page_cfg = pages[page]
             if theme_preview:
                 page_cfg = {**page_cfg, "theme": theme_preview, "palette": {}}
             theme = page_cfg.get("theme", themes[0])
             brightness = cfg.get("brightness", 90) if brightness_preview is None else brightness_preview
-            keys = [
-                draw_key(store, item["metric"], themed(
-                    {**item, "window": WINDOWS[window], "mode": MODES[mode]}
-                    if item.get("style") in ("heatmap", "sparkline") else item, page_cfg))
-                for item in page_cfg["keys"]
-            ]
+            keys = []
+            for slot, item in enumerate(page_cfg["keys"]):
+                identity = key_identity(page, slot, page_cfg, item)
+                style = key_views.get(identity, item["style"])
+                view = {**item, "style": style}
+                if style in ("heatmap", "sparkline"):
+                    view.update(window=WINDOWS[window], mode=MODES[mode])
+                keys.append(draw_key(store, item["metric"], themed(view, page_cfg)))
             dials = [item["metric"] for item in page_cfg["dials"]]
             dial_cfgs = [themed(item, page_cfg) for item in page_cfg["dials"]]
             strip_h = 24 if deck.name == "real" else STRIP_H
@@ -117,7 +119,7 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
             deck.present(store, keys, dials, dial_cfgs, strip, brightness, display_navigation)
             store.set_deck_state({
                 "page": page_cfg["name"], "panel_id": page_cfg.get("panel_id"),
-                "page_index": page, "previous": navigation[0], "next": navigation[2],
+                "page_index": page, "page_count": len(pages), "previous": navigation[0], "next": navigation[2],
                 "window": WINDOWS[window], "mode": MODES[mode],
                 "theme": theme, "theme_label": THEME_LABELS.get(theme, THEME_LABELS[themes[0]]),
                 "brightness": brightness, "backend": deck.name, "usb_writes": getattr(deck, "frame_updates", 0),
@@ -149,7 +151,6 @@ def main():
     InferenceSource(STORE, os.environ.get("SPARKDECK_INFERENCE_URL", "http://127.0.0.1:8888")).start()
     DiskSource(STORE).start()
     GpuSource(STORE).start()
-    Alerts(STORE).start()
 
     deck = open_deck(force_mock=args.mock)
     log.info("deck backend: %s", deck.name)

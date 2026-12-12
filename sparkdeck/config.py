@@ -2,11 +2,34 @@
 import json
 import os
 import threading
-import time
+from copy import deepcopy
+
+from .panels import default_panels
 
 CONFIG_PATH = os.environ.get("SPARKDECK_CONFIG", os.path.expanduser("~/.config/sparkdeck/deck.json"))
 
-KEY_STYLES = ["number", "bar", "ring", "sparkline", "status", "text", "split", "heatmap", "uptime"]
+KEY_STYLES = ["number", "bar", "ring", "sparkline", "status", "text", "split", "heatmap", "uptime", "segments", "needle", "fill"]
+
+
+
+def key_style_choices(metric, kind):
+    if metric == "eng.online":
+        return ("uptime", "status", "text", "split")
+    if kind == "bool":
+        return ("status", "text", "split")
+    if kind == "text":
+        return ("text", "number", "split")
+    return ("number", "segments", "needle", "fill", "bar", "ring", "sparkline", "heatmap", "split")
+
+
+def cycle_key_style(item, kind, current):
+    choices = key_style_choices(item["metric"], kind)
+    original = item.get("style", "number")
+    if not item.get("secondary") and original != "split":
+        choices = tuple(style for style in choices if style != "split")
+    if original not in choices:
+        choices = (original, *choices)
+    return choices[(choices.index(current) + 1) % len(choices)] if current in choices else choices[0]
 
 
 def _key(mid, style="number", **kw):
@@ -70,12 +93,29 @@ DEFAULT_CONFIG = {
 
 
 def _apply_defaults(cfg):
-    for page in cfg.get("pages", []):
+    if cfg.get("layout_version") != 2:
+        hidden = cfg.pop("hidden_panels", [])
+        cfg["pages"] += [page for page in default_panels()
+                         if page["panel_id"] not in hidden]
+        cfg["layout_version"] = 2
+    cfg["pages"] = [page for page in cfg["pages"] if page.get("panel_id") != "alerts"]
+    if not cfg["pages"]:
+        cfg["pages"] = deepcopy(DEFAULT_CONFIG["pages"][:1])
+    for page in cfg["pages"]:
         page.setdefault("keys", [_key("sys.cpu") for _ in range(8)])
         page.setdefault("dials", [_d("sys.cpu") for _ in range(4)])
         page.setdefault("strip", ["sys.cpu", "sys.gpu", "sys.mem"] + ["sys.load"] * 5)
-        for k in page["keys"]:
-            k.setdefault("style", "number")
+        for key in page["keys"]:
+            key.setdefault("style", "number")
+            if key.get("metric") == "alert.count":
+                key.update(metric="eng.online", style="uptime")
+            if key.get("secondary") == "alert.count":
+                key["secondary"] = "eng.online"
+        for dial in page["dials"]:
+            if dial.get("metric") == "alert.count":
+                dial["metric"] = "eng.online"
+        page["strip"] = ["eng.online" if metric == "alert.count" else metric
+                         for metric in page["strip"]]
     return cfg
 
 
@@ -84,7 +124,7 @@ class Config:
         self.path = path
         self._lock = threading.Lock()
         self._mtime = 0
-        self.data = _apply_defaults(DEFAULT_CONFIG)
+        self.data = _apply_defaults(deepcopy(DEFAULT_CONFIG))
         self.load()
 
     def load(self):
