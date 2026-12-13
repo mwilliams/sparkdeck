@@ -9,7 +9,8 @@ from .config import Config, cycle_key_style
 from .deck import MockDeck, RealDeck, open_deck
 from .render import STRIP_H, THEME_LABELS, draw_key, draw_strip, palette_for, themed
 from .server import serve
-from .sources.host import DiskSource, GatewaySource, GpuSource, InferenceSource, ProcSource
+from .sources.host import (DiskSource, GatewaySource, GpuSource, HostVitalsSource,
+                           InferenceSource, ProcSource)
 from .sources.sparkdash import SparkdashClient
 from .store import CATALOG, Store
 from .panels import MODES, WINDOWS, page_navigation
@@ -151,6 +152,7 @@ def main():
     InferenceSource(STORE, os.environ.get("SPARKDECK_INFERENCE_URL", "http://127.0.0.1:8888")).start()
     DiskSource(STORE).start()
     GpuSource(STORE).start()
+    HostVitalsSource(STORE).start()
 
     deck = open_deck(force_mock=args.mock)
     log.info("deck backend: %s", deck.name)

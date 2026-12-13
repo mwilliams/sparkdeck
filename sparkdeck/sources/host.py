@@ -1,5 +1,8 @@
 """Host-side sources that sparkDash doesn't cover: net rates, loadavg, gateway health."""
+import json
 import os
+import shutil
+import subprocess
 import urllib.error
 from collections import deque
 import threading
@@ -49,9 +52,13 @@ class ProcSource(threading.Thread):
 
 
 class GatewaySource(threading.Thread):
-    """Hermes gateway liveness + latency (:9119). Any HTTP response = up."""
+    """Hermes gateway liveness + latency. Any HTTP response = up.
 
-    def __init__(self, store, url="http://127.0.0.1:9119/health", interval=5.0):
+    Probes /api/health (unauthenticated); older gateways only have /health,
+    which may redirect to the login page — a redirect still counts as up.
+    """
+
+    def __init__(self, store, url="http://127.0.0.1:9119/api/health", interval=5.0):
         super().__init__(daemon=True, name="gateway")
         self.store = store
         self.url = url
@@ -68,9 +75,16 @@ class GatewaySource(threading.Thread):
             try:
                 req = urllib.request.Request(self.url, method="GET")
                 opener = urllib.request.build_opener(_NoRedirect())
-                opener.open(req, timeout=2).close()
+                with opener.open(req, timeout=2) as response:
+                    body = response.read()
                 ms = (time.monotonic() - t0) * 1000
                 up = True
+                try:
+                    payload = json.loads(body)
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict) and isinstance(payload.get("ok"), bool):
+                    up = payload["ok"]
             except urllib.error.HTTPError as error:
                 up = error.code < 500
                 if up:
@@ -196,48 +210,271 @@ class GpuSource(threading.Thread):
                 throttle = ", ".join(reasons) if reasons else (
                     "No active limits" if "Not Active" in flags else None)
                 self.store.set_driver_gpu(limit, throttle)
+                if not self.store.sparkdash_connected:
+                    # sparkDash normally publishes these; keep them live without it.
+                    self.store.set_text("sys.throttle", throttle)
+                    if limit is not None:
+                        self.store.set("sys.gpulimit", limit)
             except (OSError, ValueError, IndexError, subprocess.SubprocessError):
                 self.store.set_driver_gpu(None, None)
             time.sleep(self.interval)
 
 
 class InferenceSource(threading.Thread):
-    """Read engine health and process uptime directly, including while idle."""
+    """Engine health, identity and load read straight from the inference server.
+
+    Speaks the Tessera HTTP API (``/health``, ``/version``, ``/v1/models``,
+    ``/metrics``); metric names are matched by suffix so vLLM-style engines
+    work too. Tessera exports no process start time, so engine uptime is
+    tracked by observation: an offline->online transition or a reset of the
+    generation-token counter marks a (re)start.
+    """
+
+    IDENTITY_INTERVAL = 30.0
 
     def __init__(self, store, base_url, interval=3):
         super().__init__(daemon=True, name="inference-health")
         self.store = store
         self.base_url = base_url.rstrip("/")
         self.interval = interval
+        self.started = None        # epoch seconds of the observed engine start
+        self._last = None          # (generation_tokens counter, monotonic)
+
+    # -- HTTP helpers -----------------------------------------------------
+    def _get(self, opener, path, timeout=2):
+        try:
+            with opener.open(self.base_url + path, timeout=timeout) as response:
+                return response.status, response.read()
+        except (OSError, ValueError):
+            return None, None
+
+    @staticmethod
+    def parse_prometheus(body):
+        """name -> float for every sample line; comments and labels ignored."""
+        out = {}
+        for line in body.decode("utf-8", "replace").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            parts = line.rsplit(None, 1)
+            if len(parts) != 2:
+                continue
+            name = parts[0].split("{", 1)[0]
+            try:
+                out[name] = float(parts[1])
+            except ValueError:
+                continue
+        return out
+
+    @staticmethod
+    def _pick(metrics, suffix):
+        for name, value in metrics.items():
+            if name.endswith(suffix):
+                return value
+        return None
+
+    @staticmethod
+    def pretty_model(model_id):
+        """'qwen4-35b-a3b' -> 'Qwen4-35B-A3B' (cap segment starts + digit-suffix letters)."""
+        out = []
+        for index, char in enumerate(model_id):
+            previous = model_id[index - 1] if index else ""
+            if char.isalpha() and (index == 0 or previous.isdigit() or previous in "-_. "):
+                out.append(char.upper())
+            else:
+                out.append(char)
+        return "".join(out)[:24]
+
+    # -- identity ----------------------------------------------------------
+    def _identity(self, opener):
+        backend, model = None, None
+        status, body = self._get(opener, "/v1/models")
+        if status is not None and 200 <= status < 300:
+            try:
+                data = json.loads(body).get("data") or []
+            except ValueError:
+                data = []
+            if data:
+                model = data[0].get("id")
+                backend = data[0].get("owned_by")
+        if model:
+            self.store.set_text("eng.model", self.pretty_model(model))
+        status, body = self._get(opener, "/version")
+        version = None
+        if status is not None and 200 <= status < 300:
+            try:
+                version = json.loads(body).get("version")
+            except ValueError:
+                pass
+        if version:
+            self.store.set_text("eng.version", f"{backend or 'engine'} {version}")
+
+    # -- metrics -----------------------------------------------------------
+    def _feed(self, metrics, now):
+        store = self.store
+        # Authoritative start time when an engine exports one.
+        for name, stamp in metrics.items():
+            if name.endswith("process_start_time_seconds") and 0 < stamp <= time.time():
+                self.started = stamp
+                break
+        tokens = self._pick(metrics, "generation_tokens_total")
+        tps = None
+        if tokens is not None:
+            if self._last is not None:
+                previous, previous_at = self._last
+                if tokens < previous:          # counter reset => engine restarted
+                    self.started = time.time()
+                else:
+                    elapsed = now - previous_at
+                    if elapsed > 0:
+                        tps = (tokens - previous) / elapsed
+                        store.set("eng.tps", tps)
+            self._last = (tokens, now)
+            store.set("eng.outtok", tokens)
+        streams = self._pick(metrics, "requests_running")
+        waiting = self._pick(metrics, "requests_waiting")
+        if streams is not None:
+            store.set("eng.streams", streams)
+        if waiting is not None:
+            store.set("eng.waiting", waiting)
+        if streams is not None or waiting is not None:
+            store.set("eng.decode", (streams or 0) > 0 or (waiting or 0) > 0)
+        if tps is not None and streams:
+            store.set("eng.perstream", tps / streams)
+        active = self._pick(metrics, "kv_active_tokens")
+        size = self._pick(metrics, "kv_cache_size_tokens")
+        if active is not None and size:
+            store.set("eng.kv", 100.0 * active / size)
+        hits = self._pick(metrics, "kv_hits_total")
+        misses = self._pick(metrics, "kv_misses_total")
+        if hits is not None and misses is not None and hits + misses > 0:
+            store.set("eng.cachehit", 100.0 * hits / (hits + misses))
+        drafted = self._pick(metrics, "spec_draft_tokens_total") or 0
+        accepted = self._pick(metrics, "spec_accepted_tokens_total") or 0
+        if not drafted:
+            drafted = self._pick(metrics, "dfly_drafted_total") or 0
+            accepted = self._pick(metrics, "dfly_accepted_total") or 0
+        if drafted:
+            store.set("eng.mtp", 100.0 * accepted / drafted)
 
     def run(self):
-        started = None
-        refresh_at = 0
+        identity_at = 0.0
         opener = urllib.request.build_opener(_NoRedirect())
         while True:
-            try:
-                with opener.open(self.base_url + "/health", timeout=2) as response:
-                    online = 200 <= response.status < 300
-            except (OSError, ValueError):
-                online = False
+            status, _ = self._get(opener, "/health")
+            online = status is not None and 200 <= status < 300
             self.store.set("eng.online", online)
             now = time.monotonic()
-            if online and now >= refresh_at:
-                refresh_at = now + 15
-                started = None
+            if online:
+                if now >= identity_at:
+                    identity_at = now + self.IDENTITY_INTERVAL
+                    self._identity(opener)
+                status, body = self._get(opener, "/metrics")
+                if status is not None and 200 <= status < 300:
+                    self._feed(self.parse_prometheus(body), now)
+            else:
+                self.started, self._last = None, None
+                self.store.set("eng.decode", False)
+            self.store.set_text("eng.uptime",
+                                format_uptime(time.time() - self.started) if self.started else None)
+            time.sleep(self.interval)
+
+
+class HostVitalsSource(threading.Thread):
+    """Vitals collected directly from the host when sparkDash is not feeding.
+
+    sparkDash (WS :5555) stays the source of truth while it is connected;
+    this source only fills in when it is not, so the deck never shows frozen
+    numbers from a dead collector. CPU/memory come from /proc (host-wide even
+    inside the container), GPU readings from nvidia-smi, and CPU temperature
+    from the board's ACPI thermal zones (best-effort SoC proxy).
+    """
+
+    def __init__(self, store, interval=2.0):
+        super().__init__(daemon=True, name="host-vitals")
+        self.store = store
+        self.interval = interval
+
+    def _cpu(self, previous):
+        with open("/proc/stat") as source:
+            fields = [int(value) for value in source.readline().split()[1:9]]
+        current = (time.monotonic(), fields[3] + fields[4], sum(fields))
+        if previous is not None:
+            total = current[2] - previous[2]
+            if total > 0:
+                self.store.set("sys.cpu", 100.0 * (1.0 - (current[1] - previous[1]) / total))
+        return current
+
+    def _memory(self):
+        info = {}
+        with open("/proc/meminfo") as source:
+            for line in source:
+                key, _, rest = line.partition(":")
+                if rest:
+                    info[key] = int(rest.split()[0]) * 1024
+        total = info.get("MemTotal")
+        available = info.get("MemAvailable")
+        if total and available is not None:
+            self.store.set("sys.mem", 100.0 * (1.0 - available / total))
+            self.store.set("sys.memavail", available / 2**30)
+
+    def _uptime(self):
+        with open("/proc/uptime") as source:
+            seconds = float(source.read().split()[0])
+        days, remainder = divmod(int(seconds), 86400)
+        hours, remainder = divmod(remainder, 3600)
+        self.store.set_text("sys.uptime",
+                            f"{days}d {hours}h" if days else f"{hours}h {remainder // 60}m")
+
+    def _soc_temp(self):
+        best = None
+        try:
+            zones = os.listdir("/sys/class/thermal")
+        except OSError:
+            return
+        for zone in zones:
+            try:
+                with open(f"/sys/class/thermal/{zone}/temp") as handle:
+                    value = int(handle.read()) / 1000.0
+            except (OSError, ValueError):
+                continue
+            if 0 < value < 120 and (best is None or value > best):
+                best = value
+        if best is not None:
+            self.store.set("sys.cputemp", best)
+
+    def _gpu(self):
+        tool = shutil.which("nvidia-smi")
+        if not tool:
+            return
+        output = subprocess.check_output(
+            [tool, "--query-gpu=utilization.gpu,temperature.gpu,power.draw",
+             "--format=csv,noheader,nounits"],
+            text=True, timeout=5, stderr=subprocess.DEVNULL)
+        utilization, temperature, power = (
+            float(part) for part in output.splitlines()[0].split(","))
+        self.store.set("sys.gpu", utilization)
+        self.store.set("sys.gputemp", temperature)
+        self.store.set("sys.gpupower", power)
+        self.store.set("sys.thermalhead", 70.0 - temperature)
+
+    def run(self):
+        previous = None
+        gpu_every = max(1, int(6.0 / self.interval))
+        tick = 0
+        while True:
+            if not self.store.sparkdash_connected:
                 try:
-                    with opener.open(self.base_url + "/metrics", timeout=2) as response:
-                        for line in response:
-                            if line.startswith(b"tensorfold:process_start_time_seconds "):
-                                stamp = float(line.split()[1])
-                                if 0 < stamp <= time.time():
-                                    started = stamp
-                                break
-                except (OSError, ValueError, IndexError):
+                    previous = self._cpu(previous)
+                    self._memory()
+                    self._uptime()
+                    self._soc_temp()
+                    tick += 1
+                    if tick % gpu_every == 1:
+                        self._gpu()
+                    self.store.set("sys.online", True)
+                    self.store.mark()
+                except Exception:
                     pass
-            if not online:
-                started, refresh_at = None, 0
-            self.store.set_text("eng.uptime", format_uptime(time.time() - started) if started else None)
             time.sleep(self.interval)
 
 

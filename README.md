@@ -1,9 +1,9 @@
 # SparkDeck
 
 SparkDeck turns an Elgato Stream Deck Plus into a status dashboard for a Linux
-host. It shows system vitals, TensorFold engine metrics from sparkDash, and
-Hermes gateway health. The web editor configures each page's eight keys, four
-dial gauges, and static touch strip.
+host. It shows system vitals, inference engine metrics (read straight from the
+engine's HTTP API), and Hermes gateway health. The web editor configures each
+page's eight keys, four dial gauges, and static touch strip.
 
 The frame SparkDeck renders and pushes to the deck:
 
@@ -144,8 +144,9 @@ All pages share the same editor, including the default monitoring layouts.
 Use Restore missing defaults to recover removed monitoring pages.
 
 The Inference page shows a static overview strip and an engine health tile.
-The tile checks TensorFold directly and shows uptime from its process-start
-metric. Set `SPARKDECK_INFERENCE_URL` if the engine is on a different address.
+The tile checks the engine directly (Tessera or vLLM-style HTTP API) and
+tracks uptime from its process-start metric or observed restarts. Set
+`SPARKDECK_INFERENCE_URL` if the engine is on a different address.
 Latency p95 remains available in the metric picker when sparkDash supplies it. GPU headroom
 uses the 70 °C warning point and the reported power limit. On systems with
 `nvidia-smi`, SparkDeck can also read driver clock-limit reasons (see

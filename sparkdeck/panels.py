@@ -18,11 +18,11 @@ def panel(panel_id, name, keys, strip):
 
 
 def default_panels():
-    inference = ["eng.waiting", "eng.streams", "eng.tps", "eng.ttft", "eng.uptime"]
+    inference = ["eng.waiting", "eng.streams", "eng.tps", "eng.mtp", "eng.outtok"]
     return [
         panel("inference", "Inference", [
             key("eng.tps", "heatmap"), key("eng.streams", "split", secondary="eng.waiting"),
-            key("eng.ttft", "sparkline"), key("eng.online", "uptime"), key("eng.prefill", "sparkline"),
+            key("eng.mtp", "sparkline"), key("eng.online", "uptime"), key("eng.decode", "status"),
             key("eng.kv", "ring"), key("eng.cachehit", "ring"), key("eng.outtok"),
         ], inference),
         panel("gpu", "GPU Headroom", [
