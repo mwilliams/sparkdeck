@@ -21,6 +21,24 @@ log = logging.getLogger("sparkdeck")
 STORE = Store()
 
 
+def _idle_wait(deck, store, tick):
+    """Wait for the next tick — or wake immediately when input is pending.
+
+    Dial/key events and queued web page steps would otherwise sit for up to
+    a full tick (the 'second pause' on dial turns); polling the queues every
+    15ms keeps input-to-screen latency down to one render cycle.
+    """
+    deadline = time.monotonic() + tick
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 0.015))
+        if ((deck.events is not None and not deck.events.empty())
+                or store.page_steps):
+            return
+
+
 def deck_loop(store, config, deck, tick=1.0, force_mock=False):
     page = None
     window = mode = 0
@@ -115,6 +133,7 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                     feedback = "Auto page"
                     feedback_until = time.monotonic() + 2.5
             page_cfg = pages[page]
+            frame_t0 = time.monotonic()
             if theme_preview:
                 page_cfg = {**page_cfg, "theme": theme_preview, "palette": {}}
             theme = page_cfg.get("theme", themes[0])
@@ -137,10 +156,12 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
             if feedback and time.monotonic() < feedback_until:
                 display_navigation = navigation[0], f"{center} · {feedback}", navigation[2]
             deck.present(store, keys, dials, dial_cfgs, strip, brightness, display_navigation)
+            frame_ms = (time.monotonic() - frame_t0) * 1000
             store.set_deck_state({
                 "page": page_cfg["name"], "panel_id": page_cfg.get("panel_id"),
                 "page_index": page, "page_count": len(pages), "previous": navigation[0], "next": navigation[2],
                 "window": WINDOWS[window], "mode": MODES[mode], "locked": locked,
+                "frame_ms": round(frame_ms, 1),
                 "theme": theme, "theme_label": THEME_LABELS.get(theme, THEME_LABELS[themes[0]]),
                 "brightness": brightness, "backend": deck.name, "usb_writes": getattr(deck, "frame_updates", 0),
                 "last_usb_write": getattr(deck, "last_write", None),
@@ -151,7 +172,7 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                 deck.close()
                 deck = MockDeck()
                 next_retry = time.monotonic() + 3
-        time.sleep(tick)
+        _idle_wait(deck, store, tick)
 
 
 def main():
