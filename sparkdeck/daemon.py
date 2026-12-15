@@ -93,8 +93,9 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                     layout = pages[page]
                     item = layout["keys"][index]
                     identity = key_identity(page, index, layout, item)
+                    meta = CATALOG.get(item["metric"], {})
                     current = key_views.get(identity, item["style"])
-                    style = cycle_key_style(item, CATALOG.get(item["metric"], {}).get("kind"), current)
+                    style = cycle_key_style(item, meta.get("kind"), current, meta.get("vtype"))
                     key_views[identity] = style
                     feedback = f"Key {index + 1}: {style.title()}"
                 feedback_until = time.monotonic() + 2.5

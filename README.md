@@ -129,7 +129,12 @@ the tested hardware model and whether you exercised the pyusb transport.
 
 Choose Neon Grid, Amber Terminal, or Glacier per editable page. A split key
 shows two metrics. Numeric keys can also use rising segments, a needle gauge,
-or a fill meter. Press a key on the physical deck to cycle compatible views
+or a fill meter. Every metric carries a value type, and the style picker only
+offers views that are honest for it: gauges (ring, needle, segments, fill,
+bar) appear for percentages, bounded counters, and values that start at 0,
+rise, and return to 0 — while monotonic counters and uncalibrated numbers
+(latency, free space, forecasts) get number, sparkline, heatmap, or split
+instead. Press a key on the physical deck to cycle compatible views
 for that metric without changing the saved style. Use yellow and red thresholds
 in the key editor to tune the color ramp for your own workload. A heatmap shows the peak in each of twelve time buckets,
 with darker empty buckets for periods without samples. History accumulates

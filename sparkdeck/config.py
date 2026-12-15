@@ -12,18 +12,21 @@ KEY_STYLES = ["number", "bar", "ring", "sparkline", "status", "text", "split", "
 
 
 
-def key_style_choices(metric, kind):
+def key_style_choices(metric, kind, vtype=None):
     if metric == "eng.online":
         return ("uptime", "status", "text", "split")
     if kind == "bool":
         return ("status", "text", "split")
     if kind == "text":
         return ("text", "number", "split")
-    return ("number", "segments", "needle", "fill", "bar", "ring", "sparkline", "heatmap", "split")
+    if vtype in ("percent", "bounded", "activity"):
+        return ("number", "segments", "needle", "fill", "bar", "ring", "sparkline", "heatmap", "split")
+    # monotonic / uncalibrated / unknown type: a gauge would misrepresent the value
+    return ("number", "sparkline", "heatmap", "split")
 
 
-def cycle_key_style(item, kind, current):
-    choices = key_style_choices(item["metric"], kind)
+def cycle_key_style(item, kind, current, vtype=None):
+    choices = key_style_choices(item["metric"], kind, vtype)
     original = item.get("style", "number")
     if not item.get("secondary") and original != "split":
         choices = tuple(style for style in choices if style != "split")

@@ -67,6 +67,33 @@ METRICS.extend([
     dict(id="eng.uptime", group="Engine", label="Engine uptime", unit="", kind="text"),
 ])
 
+# Semantic value types — what kind of number is this? Drives which key
+# styles are honest for it (config.key_style_choices):
+#   percent       0-100 utilization / occupancy / ratio
+#   bounded       known lo..hi scale (capacity counters, calibrated ranges)
+#   activity      starts at 0, rises with load, returns to 0
+#   monotonic     only ever increases — a gauge would lie
+#   uncalibrated  no meaningful zero or ceiling (latency, free space, forecasts)
+#   state/label   non-numeric (style choice is kind-driven)
+VTYPE = {
+    "percent": ("sys.gpu", "sys.cpu", "sys.mem", "eng.kv", "eng.cachehit",
+                "eng.mtp", "disk.used", "disk.iowait", "gw.failrate"),
+    "bounded": ("eng.streams", "eng.waiting", "sys.load", "sys.gputemp",
+                "sys.cputemp", "sys.gpupower", "sys.cpuw", "sys.gpulimit",
+                "sys.thermalhead", "sys.powerhead", "sys.memavail"),
+    "activity": ("eng.tps", "eng.perstream", "eng.prefill", "sys.netdown",
+                 "sys.netup", "disk.read", "disk.write", "gw.failure"),
+    "monotonic": ("eng.outtok",),
+    "uncalibrated": ("eng.ttft", "eng.latency_p95", "gw.latency", "gw.jitter",
+                     "disk.free", "disk.hours"),
+}
+for _vtype, _ids in VTYPE.items():
+    for _metric in METRICS:
+        if _metric["id"] in _ids:
+            _metric["vtype"] = _vtype
+for _metric in METRICS:
+    _metric.setdefault("vtype", "state" if _metric["kind"] == "bool" else "label")
+
 CATALOG = {m["id"]: m for m in METRICS}
 HISTORY_LEN = 3600
 
