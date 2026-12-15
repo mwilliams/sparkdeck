@@ -144,10 +144,16 @@ On Stream Deck Plus, turn the first dial to browse pages and press it to return
 to the first page. Use Previous and Next in the web editor's Live deck section
 to change the physical deck page from your browser. The second dial locks or
 unlocks the screen (press) so automatic page switching leaves it alone; the
-third previews themes, and the fourth adjusts brightness. Press dial three or
-four to restore its saved setting.
+third changes the page's theme (turn) or toggles the swipe animation between
+pages (press); the fourth adjusts brightness, and pressing it restores the
+saved setting.
 All pages share the same editor, including the default monitoring layouts.
 Use Restore missing defaults to recover removed monitoring pages.
+
+Page changes can animate: the outgoing page's pixels swipe out of view and
+the incoming page's pixels swipe in — leftward when moving to the next page,
+rightward when moving back. The swipe takes about a quarter second and dial
+three toggles it on or off.
 
 SparkDeck can also pick the screen for you. Every tick, each page is scored on
 how interesting it currently is: the Hermes agent is decoding or the gateway

@@ -45,6 +45,7 @@ def _d(mid):
 
 DEFAULT_CONFIG = {
     "brightness": 90,
+    "swipe": True,
     "pages": [
         {
             "name": "Engine",
@@ -158,7 +159,9 @@ class Config:
 
     def save(self, data):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        tmp = self.path + ".tmp"
+        # unique tmp per writer: the daemon (dial theme/swipe) and the web UI
+        # can save concurrently; a shared tmp path could interleave writes
+        tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with self._lock:
             self.data = _apply_defaults(data)
         with open(tmp, "w") as f:

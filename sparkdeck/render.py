@@ -91,6 +91,25 @@ def blend(a, b, fraction):
     return tuple(round(x + (y - x) * fraction) for x, y in zip(a, b))
 
 
+def swipe_frame(old, new, t, next_dir=True):
+    """One frame of a horizontal page swipe: old exits, new enters.
+
+    t in [0, 1]; next_dir True slides left (old exits left, new enters from
+    the right), False slides right. The two pastes tile the full width at
+    every t, so no background shows through the seam.
+    """
+    w, h = old.size
+    canvas = Image.new(old.mode, old.size)
+    off = int(round(t * w))
+    if next_dir:
+        canvas.paste(old, (-off, 0))
+        canvas.paste(new, (w - off, 0))
+    else:
+        canvas.paste(old, (off, 0))
+        canvas.paste(new, (off - w, 0))
+    return canvas
+
+
 def metric_limits(mid, cfg=None):
     meta = CATALOG.get(mid, {})
     cfg = cfg or {}

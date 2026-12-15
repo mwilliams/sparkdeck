@@ -39,17 +39,23 @@ def _idle_wait(deck, store, tick):
             return
 
 
+def swipe_direction(page_before, page, count):
+    """True when the move is 'next' (swipe left) — shortest path around the ring."""
+    delta = (page - page_before) % count
+    return delta <= count // 2
+
+
 def deck_loop(store, config, deck, tick=1.0, force_mock=False):
     page = None
     window = mode = 0
     next_retry = 0
-    theme_preview = None
     brightness_preview = None
     feedback, feedback_until = "", 0
     locked = False          # dial 2 press: freeze the screen against auto page
     auto_next = 0.0         # monotonic deadline for the next automatic switch
     themes = tuple(THEME_LABELS)
     key_views = {}
+    last_screen = None      # last composed touchscreen image (swipe source)
 
     def key_identity(index, slot, layout, item):
         return (index, slot, layout.get("panel_id") or layout["name"], item["metric"], item["style"])
@@ -68,6 +74,7 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                 startup = os.environ.get("SPARKDECK_START_PAGE")
                 page = next((i for i, layout in enumerate(pages) if layout["name"] == startup), 0)
             page = min(page, len(pages) - 1)
+            page_before = page
             steps = store.take_page_steps()
             if steps and deck.name == "real":
                 page = (page + steps) % len(pages)
@@ -77,17 +84,20 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                 kind, index, value = deck.events.get()
                 if not value:
                     continue
-                saved_theme = pages[page].get("theme", themes[0])
-                if saved_theme not in themes:
-                    saved_theme = themes[0]
                 if kind == "turn":
                     if index == 0:
                         page = (page + value) % len(pages)
                         feedback = ""
                         auto_next = time.monotonic() + DWELL
                     elif index == 2:
-                        theme_preview = themes[(themes.index(theme_preview or saved_theme) + value) % len(themes)]
-                        feedback = THEME_LABELS[theme_preview]
+                        # dial 3 turn: change this page's theme for good
+                        current = pages[page].get("theme", themes[0])
+                        if current not in themes:
+                            current = themes[0]
+                        new_theme = themes[(themes.index(current) + value) % len(themes)]
+                        pages[page]["theme"] = new_theme
+                        config.save(cfg)
+                        feedback = THEME_LABELS[new_theme]
                     elif index == 3:
                         brightness = cfg.get("brightness", 90) if brightness_preview is None else brightness_preview
                         brightness_preview = max(10, min(100, brightness + 10 * value))
@@ -102,8 +112,10 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                         feedback = ""
                         auto_next = time.monotonic() + DWELL
                     elif index == 2:
-                        theme_preview = None
-                        feedback = THEME_LABELS[saved_theme]
+                        # dial 3 press: toggle the page swipe animation
+                        cfg["swipe"] = not cfg.get("swipe", True)
+                        config.save(cfg)
+                        feedback = f"Swipe {'on' if cfg['swipe'] else 'off'}"
                     elif index == 3:
                         brightness_preview = None
                         feedback = f"Brightness {cfg.get('brightness', 90)}%"
@@ -134,8 +146,6 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                     feedback_until = time.monotonic() + 2.5
             page_cfg = pages[page]
             frame_t0 = time.monotonic()
-            if theme_preview:
-                page_cfg = {**page_cfg, "theme": theme_preview, "palette": {}}
             theme = page_cfg.get("theme", themes[0])
             brightness = cfg.get("brightness", 90) if brightness_preview is None else brightness_preview
             keys = []
@@ -155,13 +165,18 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
             display_navigation = (navigation[0], center, navigation[2])
             if feedback and time.monotonic() < feedback_until:
                 display_navigation = navigation[0], f"{center} · {feedback}", navigation[2]
-            deck.present(store, keys, dials, dial_cfgs, strip, brightness, display_navigation)
+            swipe_from = None
+            if (cfg.get("swipe", True) and page != page_before
+                    and last_screen is not None and deck.name == "real"):
+                swipe_from = (last_screen, swipe_direction(page_before, page, len(pages)))
+            deck.present(store, keys, dials, dial_cfgs, strip, brightness, display_navigation, swipe_from)
             frame_ms = (time.monotonic() - frame_t0) * 1000
+            last_screen = deck.last_screen_image()
             store.set_deck_state({
                 "page": page_cfg["name"], "panel_id": page_cfg.get("panel_id"),
                 "page_index": page, "page_count": len(pages), "previous": navigation[0], "next": navigation[2],
                 "window": WINDOWS[window], "mode": MODES[mode], "locked": locked,
-                "frame_ms": round(frame_ms, 1),
+                "frame_ms": round(frame_ms, 1), "swipe": cfg.get("swipe", True),
                 "theme": theme, "theme_label": THEME_LABELS.get(theme, THEME_LABELS[themes[0]]),
                 "brightness": brightness, "backend": deck.name, "usb_writes": getattr(deck, "frame_updates", 0),
                 "last_usb_write": getattr(deck, "last_write", None),
