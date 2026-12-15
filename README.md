@@ -137,11 +137,23 @@ in memory while SparkDeck is running.
 
 On Stream Deck Plus, turn the first dial to browse pages and press it to return
 to the first page. Use Previous and Next in the web editor's Live deck section
-to change the physical deck page from your browser. The second dial controls
-the chart window and display mode, the third previews themes, and the fourth
-adjusts brightness. Press dial three or four to restore its saved setting.
+to change the physical deck page from your browser. The second dial locks or
+unlocks the screen (press) so automatic page switching leaves it alone; the
+third previews themes, and the fourth adjusts brightness. Press dial three or
+four to restore its saved setting.
 All pages share the same editor, including the default monitoring layouts.
 Use Restore missing defaults to recover removed monitoring pages.
+
+SparkDeck can also pick the screen for you. Every tick, each page is scored on
+how interesting it currently is: the Hermes agent is decoding or the gateway
+is down, the engine is serving batch-scale requests, the GPU is throttling or
+running hot, network traffic or gateway probe failures spike, the disk is
+under I/O pressure or filling up, or CPU/memory/load runs high. The deck
+switches to the most interesting page — with a score floor, a switching
+margin, and a 20-second dwell so it never flaps — and flashes "Auto page" in
+the navigation bar when it does. Press dial two to lock the current screen;
+the bar then reads "· LOCKED" until you unlock it. Manual dialing always
+works and briefly suppresses automatic switching.
 
 The Inference page shows a static overview strip and an engine health tile.
 The tile checks the engine directly (Tessera or vLLM-style HTTP API) and

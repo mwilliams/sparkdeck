@@ -92,6 +92,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 raise ValueError("Expected a short JSON page command")
             command = json.loads(self.rfile.read(length))
+            if isinstance(command, dict) and isinstance(command.get("lock"), bool):
+                self.store.request_lock(command["lock"])
+                return self._send(202, json.dumps({"ok": True, "locked": command["lock"]}).encode())
             step = command.get("step") if isinstance(command, dict) else None
             if type(step) is not int or step not in (-1, 1):
                 raise ValueError("Page step must be -1 or 1")

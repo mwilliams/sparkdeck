@@ -5,6 +5,7 @@ import os
 import threading
 import time
 
+from .autopage import DWELL, choose_page
 from .config import Config, cycle_key_style
 from .deck import MockDeck, RealDeck, open_deck
 from .render import STRIP_H, THEME_LABELS, draw_key, draw_strip, palette_for, themed
@@ -27,6 +28,8 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
     theme_preview = None
     brightness_preview = None
     feedback, feedback_until = "", 0
+    locked = False          # dial 2 press: freeze the screen against auto page
+    auto_next = 0.0         # monotonic deadline for the next automatic switch
     themes = tuple(THEME_LABELS)
     key_views = {}
 
@@ -51,6 +54,7 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
             if steps and deck.name == "real":
                 page = (page + steps) % len(pages)
                 feedback = ""
+                auto_next = time.monotonic() + DWELL
             while deck.events is not None and not deck.events.empty():
                 kind, index, value = deck.events.get()
                 if not value:
@@ -62,9 +66,7 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                     if index == 0:
                         page = (page + value) % len(pages)
                         feedback = ""
-                    elif index == 1:
-                        window = (window + value) % len(WINDOWS)
-                        feedback = f"History {WINDOWS[window] // 60}m"
+                        auto_next = time.monotonic() + DWELL
                     elif index == 2:
                         theme_preview = themes[(themes.index(theme_preview or saved_theme) + value) % len(themes)]
                         feedback = THEME_LABELS[theme_preview]
@@ -76,11 +78,11 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                         continue
                 elif kind == "push":
                     if index == 1:
-                        mode = (mode + 1) % len(MODES)
-                        feedback = f"History {MODES[mode]}"
+                        store.queue_lock_toggle()  # dial 2 press: lock/unlock auto page
                     elif index == 0:
                         page = 0
                         feedback = ""
+                        auto_next = time.monotonic() + DWELL
                     elif index == 2:
                         theme_preview = None
                         feedback = THEME_LABELS[saved_theme]
@@ -96,6 +98,21 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
                     key_views[identity] = style
                     feedback = f"Key {index + 1}: {style.title()}"
                 feedback_until = time.monotonic() + 2.5
+            toggles, lock_request = store.take_lock_requests()
+            if lock_request is not None:
+                locked = lock_request
+            elif toggles:
+                locked ^= toggles % 2
+            if lock_request is not None or toggles:
+                feedback = "" if locked else "Auto page on"
+                feedback_until = time.monotonic() + 2.5
+            if not locked and time.monotonic() >= auto_next:
+                target = choose_page(pages, store, page)
+                if target is not None and target != page:
+                    page = target
+                    auto_next = time.monotonic() + DWELL
+                    feedback = "Auto page"
+                    feedback_until = time.monotonic() + 2.5
             page_cfg = pages[page]
             if theme_preview:
                 page_cfg = {**page_cfg, "theme": theme_preview, "palette": {}}
@@ -114,14 +131,15 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
             strip_h = 24 if deck.name == "real" else STRIP_H
             strip = draw_strip(store, page_cfg["strip"], page_name=page_cfg.get("name", ""), h=strip_h, theme=palette_for(page_cfg))
             navigation = page_navigation(pages, page)
-            display_navigation = navigation
+            center = f"{navigation[1]} · LOCKED" if locked else navigation[1]
+            display_navigation = (navigation[0], center, navigation[2])
             if feedback and time.monotonic() < feedback_until:
-                display_navigation = navigation[0], f"{navigation[1]} · {feedback}", navigation[2]
+                display_navigation = navigation[0], f"{center} · {feedback}", navigation[2]
             deck.present(store, keys, dials, dial_cfgs, strip, brightness, display_navigation)
             store.set_deck_state({
                 "page": page_cfg["name"], "panel_id": page_cfg.get("panel_id"),
                 "page_index": page, "page_count": len(pages), "previous": navigation[0], "next": navigation[2],
-                "window": WINDOWS[window], "mode": MODES[mode],
+                "window": WINDOWS[window], "mode": MODES[mode], "locked": locked,
                 "theme": theme, "theme_label": THEME_LABELS.get(theme, THEME_LABELS[themes[0]]),
                 "brightness": brightness, "backend": deck.name, "usb_writes": getattr(deck, "frame_updates", 0),
                 "last_usb_write": getattr(deck, "last_write", None),

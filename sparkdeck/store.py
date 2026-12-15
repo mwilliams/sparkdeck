@@ -80,6 +80,8 @@ class Store:
         self.updated_at = 0.0
         self.started_at = time.time()
         self.page_steps = 0
+        self._lock_toggles = 0
+        self._lock_request = None
         self.deck_state = {}
         self.live_frame = None
         self.driver_gpu = (None, None)
@@ -132,6 +134,20 @@ class Store:
         with self._lock:
             steps, self.page_steps = self.page_steps, 0
             return steps
+
+    def queue_lock_toggle(self):
+        with self._lock:
+            self._lock_toggles += 1
+
+    def request_lock(self, locked):
+        with self._lock:
+            self._lock_request = bool(locked)
+
+    def take_lock_requests(self):
+        with self._lock:
+            toggles, self._lock_toggles = self._lock_toggles, 0
+            request, self._lock_request = self._lock_request, None
+            return toggles, request
 
     def set_driver_gpu(self, limit, throttle):
         with self._lock:
