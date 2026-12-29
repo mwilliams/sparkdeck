@@ -6,6 +6,7 @@ import threading
 import time
 
 from .autopage import DWELL, choose_page
+from . import render
 from .config import Config, cycle_key_style
 from .deck import MockDeck, RealDeck, open_deck
 from .render import STRIP_H, THEME_LABELS, draw_key, draw_strip, palette_for, themed
@@ -13,6 +14,7 @@ from .server import serve
 from .sources.host import (DiskSource, GatewaySource, GpuSource, HostVitalsSource,
                            InferenceSource, ProcSource)
 from .sources.sparkdash import SparkdashClient
+from .sources.streams import StreamTelemetrySource
 from .store import CATALOG, Store
 from .panels import MODES, WINDOWS, page_navigation
 
@@ -149,13 +151,16 @@ def deck_loop(store, config, deck, tick=1.0, force_mock=False):
             theme = page_cfg.get("theme", themes[0])
             brightness = cfg.get("brightness", 90) if brightness_preview is None else brightness_preview
             keys = []
-            for slot, item in enumerate(page_cfg["keys"]):
-                identity = key_identity(page, slot, page_cfg, item)
-                style = key_views.get(identity, item["style"])
-                view = {**item, "style": style}
-                if style in ("heatmap", "sparkline"):
-                    view.update(window=WINDOWS[window], mode=MODES[mode])
-                keys.append(draw_key(store, item["metric"], themed(view, page_cfg)))
+            if page_cfg.get("view") == "streams":
+                keys = render.stream_keys(store, page_cfg)
+            else:
+                for slot, item in enumerate(page_cfg["keys"]):
+                    identity = key_identity(page, slot, page_cfg, item)
+                    style = key_views.get(identity, item["style"])
+                    view = {**item, "style": style}
+                    if style in ("heatmap", "sparkline"):
+                        view.update(window=WINDOWS[window], mode=MODES[mode])
+                    keys.append(draw_key(store, item["metric"], themed(view, page_cfg)))
             dials = [item["metric"] for item in page_cfg["dials"]]
             dial_cfgs = [themed(item, page_cfg) for item in page_cfg["dials"]]
             strip_h = 24 if deck.name == "real" else STRIP_H
@@ -205,6 +210,7 @@ def main():
     ProcSource(STORE).start()
     GatewaySource(STORE).start()
     InferenceSource(STORE, os.environ.get("SPARKDECK_INFERENCE_URL", "http://127.0.0.1:8888")).start()
+    StreamTelemetrySource(STORE, os.environ.get("SPARKDECK_INFERENCE_URL", "http://127.0.0.1:8888")).start()
     DiskSource(STORE).start()
     GpuSource(STORE).start()
     HostVitalsSource(STORE).start()

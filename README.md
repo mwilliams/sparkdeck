@@ -170,7 +170,16 @@ The Inference page shows a static overview strip and an engine health tile.
 The tile checks the engine directly (Tessera or vLLM-style HTTP API) and
 tracks uptime from its process-start metric or observed restarts. Set
 `SPARKDECK_INFERENCE_URL` if the engine is on a different address.
-Latency p95 remains available in the metric picker when sparkDash supplies it. GPU headroom
+
+### Per-stream decode telemetry
+
+The **Streams** page assigns each active engine request to one of eight keys
+(`S1`–`S8`). Keys show decode tok/s, time to first token (TTFT), and prompt
+context tokens; a request keeps its slot until it finishes. The bottom strip
+shows active and queued streams, aggregate decode throughput, and the last
+request's TTFT and context. SparkDeck polls the engine's `GET /streams`
+telemetry endpoint once per second. Latency p95 remains available in the metric
+picker when sparkDash supplies it. GPU headroom
 uses the 70 °C warning point and the reported power limit. On systems with
 `nvidia-smi`, SparkDeck can also read driver clock-limit reasons (see
 [Docker GPU readings](#gpu-readings-inside-the-container)). Unsupported readings appear as dashes.

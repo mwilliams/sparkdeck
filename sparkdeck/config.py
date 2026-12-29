@@ -1,14 +1,22 @@
 """deck.json: the one config file. Hot-reloaded on change."""
 import json
 import os
+import re
 import threading
 from copy import deepcopy
 
-from .panels import default_panels
+from .panels import default_panels, streams_panel
+from .store import CATALOG
 
 CONFIG_PATH = os.environ.get("SPARKDECK_CONFIG", os.path.expanduser("~/.config/sparkdeck/deck.json"))
 
 KEY_STYLES = ["number", "bar", "ring", "sparkline", "status", "text", "split", "heatmap", "uptime", "segments", "needle", "fill"]
+MAX_PAGES = 32
+MAX_STRIP_ITEMS = 8
+
+
+class ConfigError(ValueError):
+    """A layout change that cannot be applied safely."""
 
 
 
@@ -62,6 +70,7 @@ DEFAULT_CONFIG = {
             "dials": [_d("sys.cpu"), _d("sys.gpu"), _d("sys.mem"), _d("sys.gputemp")],
             "strip": ["eng.streams", "eng.waiting", "eng.tps", "eng.kv", "eng.model", "gw.status", "sys.gpu", "sys.mem"],
         },
+        streams_panel(),
         {
             "name": "Spark",
             "keys": [
@@ -96,11 +105,72 @@ DEFAULT_CONFIG = {
 }
 
 
+def validate_config(data):
+    """Validate the public layout format before it reaches the disk or daemon."""
+    if not isinstance(data, dict) or not isinstance(data.get("pages"), list) or not data["pages"]:
+        raise ConfigError("Layout must contain at least one page.")
+    if len(data["pages"]) > MAX_PAGES:
+        raise ConfigError(f"A deck can have at most {MAX_PAGES} pages.")
+    names = set()
+    for page_index, page in enumerate(data["pages"]):
+        where = f"Page {page_index + 1}"
+        if not isinstance(page, dict):
+            raise ConfigError(f"{where} must be an object.")
+        name = page.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{where} needs a name.")
+        if len(name) > 60:
+            raise ConfigError(f"{where} name must be 60 characters or fewer.")
+        if name in names:
+            raise ConfigError(f"Page names must be unique: “{name}”.")
+        names.add(name)
+        for kind, expected in (("keys", 8), ("dials", 4)):
+            items = page.get(kind)
+            if not isinstance(items, list) or len(items) != expected:
+                raise ConfigError(f"{where} needs exactly {expected} {kind}.")
+            for item_index, item in enumerate(items):
+                _validate_widget(item, f"{where} {kind[:-1]} {item_index + 1}", kind == "keys")
+        strip = page.get("strip")
+        if not isinstance(strip, list) or len(strip) > MAX_STRIP_ITEMS:
+            raise ConfigError(f"{where} touch strip needs 0–{MAX_STRIP_ITEMS} metrics.")
+        for item_index, metric in enumerate(strip):
+            if metric not in CATALOG:
+                raise ConfigError(f"{where} touch strip item {item_index + 1} has unknown metric “{metric}”.")
+    brightness = data.get("brightness", 90)
+    if isinstance(brightness, bool) or not isinstance(brightness, (int, float)) or not 10 <= brightness <= 100:
+        raise ConfigError("Brightness must be between 10 and 100.")
+    if "swipe" in data and not isinstance(data["swipe"], bool):
+        raise ConfigError("Swipe must be true or false.")
+    return data
+
+
+def _validate_widget(item, where, key):
+    if not isinstance(item, dict) or item.get("metric") not in CATALOG:
+        raise ConfigError(f"{where} has an unknown metric.")
+    if key:
+        style = item.get("style", "number")
+        if style not in KEY_STYLES:
+            raise ConfigError(f"{where} has unknown style “{style}”.")
+        if item.get("secondary") is not None and item["secondary"] not in CATALOG:
+            raise ConfigError(f"{where} has an unknown secondary metric.")
+    for option in ("label", "text"):
+        if option in item and (not isinstance(item[option], str) or len(item[option]) > 120):
+            raise ConfigError(f"{where} {option} must be text of 120 characters or fewer.")
+    for option in ("lo", "hi", "warn", "critical"):
+        value = item.get(option)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise ConfigError(f"{where} {option} must be a number.")
+    color = item.get("color")
+    if color is not None and not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        raise ConfigError(f"{where} color must be a six-digit hex color.")
+
+
 def _apply_defaults(cfg):
     if cfg.get("layout_version") != 2:
         hidden = cfg.pop("hidden_panels", [])
+        existing = {page.get("panel_id") for page in cfg["pages"]}
         cfg["pages"] += [page for page in default_panels()
-                         if page["panel_id"] not in hidden]
+                         if page["panel_id"] not in hidden and page["panel_id"] not in existing]
         cfg["layout_version"] = 2
     cfg["pages"] = [page for page in cfg["pages"] if page.get("panel_id") != "alerts"]
     if not cfg["pages"]:
@@ -163,7 +233,7 @@ class Config:
         # can save concurrently; a shared tmp path could interleave writes
         tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with self._lock:
-            self.data = _apply_defaults(data)
+            self.data = _apply_defaults(validate_config(data))
         with open(tmp, "w") as f:
             json.dump(self.data, f, indent=2)
         os.replace(tmp, self.path)

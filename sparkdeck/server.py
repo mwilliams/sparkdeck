@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import render
 from .catalog_api import catalog_payload
-from .config import KEY_STYLES
+from .config import ConfigError, DEFAULT_CONFIG, KEY_STYLES, validate_config
 from .panels import default_panels, page_navigation
 
 log = logging.getLogger("sparkdeck.server")
@@ -68,6 +68,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(self.store.snapshot()).encode())
             if path == "/api/panels":
                 return self._send(200, json.dumps(default_panels()))
+            if path == "/api/defaults":
+                return self._send(200, json.dumps(DEFAULT_CONFIG))
             if path == "/api/config":
                 return self._send(200, json.dumps(self.config.get()).encode())
             if path == "/api/render":
@@ -110,11 +112,14 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0))
             try:
                 data = json.loads(self.rfile.read(length))
-                assert isinstance(data.get("pages"), list) and data["pages"]
+                validate_config(data)
                 self.config.save(data)
                 return self._send(200, json.dumps({"ok": True}))
-            except Exception as e:
+            except (ConfigError, ValueError, TypeError) as e:
                 return self._send(400, json.dumps({"error": str(e)}).encode())
+            except Exception as e:
+                log.exception("PUT /api/config failed")
+                return self._send(500, json.dumps({"error": "Could not save layout"}).encode())
         return self._send(404, b'{"error":"not found"}')
 
     def _render(self, qs):
@@ -130,9 +135,12 @@ class Handler(BaseHTTPRequestHandler):
         page = max(0, min(page, len(pages) - 1))
         page_cfg = pages[page]
         if kind == "key":
-            item = cfg or render.themed(page_cfg["keys"][min(idx, 7)], page_cfg)
-            mid = item.get("metric", "sys.cpu")
-            img = render.draw_key(self.store, mid, item)
+            if page_cfg.get("view") == "streams":
+                img = render.stream_keys(self.store, page_cfg)[min(idx, 7)]
+            else:
+                item = cfg or render.themed(page_cfg["keys"][min(idx, 7)], page_cfg)
+                mid = item.get("metric", "sys.cpu")
+                img = render.draw_key(self.store, mid, item)
         elif kind == "dial":
             item = cfg or page_cfg["dials"][min(idx, 3)]
             img = render.draw_dial(self.store, item.get("metric", "sys.cpu"), item)

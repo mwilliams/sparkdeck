@@ -428,6 +428,78 @@ def draw_key(store, mid, cfg=None, size=KEY_W):
     return img
 
 
+# --------------------------------------------------------------------------- per-stream keys
+
+def _stream_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _stream_tokens(value):
+    if not _stream_number(value):
+        return "—"
+    value = max(0, int(value))
+    return f"{value / 1000:.1f}k" if value >= 1000 else str(value)
+
+
+def _stream_ttft(value):
+    if not _stream_number(value) or value < 0:
+        return "—"
+    return f"{value:.0f}ms" if value < 1000 else f"{value / 1000:.2f}s"
+
+
+def draw_stream_key(stream, slot, size=KEY_W, theme="neon"):
+    """Draw one stable button for an active engine request (or an idle slot)."""
+    img = Image.new("RGB", (size, size), BG)
+    d = ImageDraw.Draw(img)
+    s = size / KEY_W
+    panel, border, accent, secondary = theme_colors(theme)
+    state = (stream or {}).get("state", "idle")
+    color = GREEN if state == "decode" else AMBER if state in ("prefill", "queued") else GREY
+    if state == "error":
+        color = RED
+    d.polygon([(3*s, 3*s), (105*s, 3*s), (117*s, 15*s), (117*s, 117*s),
+               (15*s, 117*s), (3*s, 105*s)], fill=panel, outline=border)
+    for y in range(round(31*s), round(108*s)):
+        edge = max(7*s, y - 97*s)
+        d.line((edge, y, size - 7*s, y),
+               fill=blend(panel, (4, 8, 13), (y / s - 31) / 117))
+    d.line([(6*s, 37*s), (6*s, 26*s), (17*s, 26*s)], fill=secondary,
+           width=max(1, round(2*s)))
+    d.line([(102*s, 114*s), (114*s, 114*s), (114*s, 101*s)], fill=secondary)
+    d.rounded_rectangle((44*s, 27*s, 76*s, 29*s), radius=s, fill=color)
+    _label(d, 0, 8*s, size, f"S{slot + 1}", color=LABEL)
+
+    if stream is None:
+        value, font = _fit_text(d, "IDLE", 96*s, round(22*s), bold=True)
+        d.text((60*s, 51*s), value, font=font, fill=GREY, anchor="mm")
+        value, font = _fit_text(d, "NO STREAM", 96*s, round(10*s))
+        d.text((60*s, 88*s), value, font=font, fill=LABEL, anchor="mm")
+        return img
+
+    tps = stream.get("decode_tok_s")
+    value = f"{tps:.1f}" if _stream_number(tps) and tps >= 0 else "—"
+    value, font = _fit_text(d, value, 100*s, round(32*s), bold=True)
+    d.text((60*s, 45*s), value, font=font, fill=color, anchor="mm")
+    unit = "tok/s" if value != "—" else str(state).upper()
+    unit, font = _fit_text(d, unit, 100*s, round(11*s))
+    d.text((60*s, 66*s), unit, font=font, fill=LABEL, anchor="mm")
+    ttft, font = _fit_text(d, "TTFT " + _stream_ttft(stream.get("ttft_ms")),
+                           100*s, round(10*s))
+    d.text((60*s, 83*s), ttft, font=font, fill=LABEL, anchor="mm")
+    context, font = _fit_text(d, "CTX " + _stream_tokens(stream.get("prompt_tokens")),
+                              100*s, round(10*s))
+    d.text((60*s, 99*s), context, font=font, fill=accent, anchor="mm")
+    return img
+
+
+def stream_keys(store, page_cfg):
+    """Return all eight physical keys, preserving each request's assigned slot."""
+    snapshot = store.stream_snapshot()
+    by_slot = {item["slot"]: item for item in snapshot["streams"]}
+    theme = palette_for(page_cfg)
+    return [draw_stream_key(by_slot.get(slot), slot, theme=theme) for slot in range(8)]
+
+
 # --------------------------------------------------------------------------- dials
 
 def draw_dial(store, mid, cfg=None, size=KEY_W):
@@ -634,7 +706,10 @@ def draw_touchscreen(store, page_cfg, navigation=None):
 
 
 def compose_deck(store, page_cfg, scale=2, navigation=None):
-    keys = [draw_key(store, item["metric"], themed(item, page_cfg))
-            for item in page_cfg["keys"]]
+    if page_cfg.get("view") == "streams":
+        keys = stream_keys(store, page_cfg)
+    else:
+        keys = [draw_key(store, item["metric"], themed(item, page_cfg))
+                for item in page_cfg["keys"]]
     strip = draw_touchscreen(store, page_cfg, navigation)
     return compose_display(keys, strip, scale)

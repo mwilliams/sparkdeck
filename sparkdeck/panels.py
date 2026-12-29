@@ -17,6 +17,18 @@ def panel(panel_id, name, keys, strip):
                 dials=[{"metric": metric} for metric in strip[:4]], strip=strip)
 
 
+def streams_panel():
+    """Dynamic page: the daemon replaces these placeholder keys with live requests."""
+    return dict(
+        panel_id="streams", name="Streams", view="streams", theme="neon",
+        keys=[key("eng.stream_slots", "text") for _ in range(8)],
+        dials=[{"metric": "eng.kv"}, {"metric": "eng.tps"},
+               {"metric": "eng.waiting"}, {"metric": "sys.gpu"}],
+        strip=["eng.stream_slots", "eng.waiting", "eng.tps",
+               "eng.last_ttft", "eng.last_context"],
+    )
+
+
 def default_panels():
     inference = ["eng.waiting", "eng.streams", "eng.tps", "eng.mtp", "eng.outtok"]
     return [
@@ -25,6 +37,7 @@ def default_panels():
             key("eng.mtp", "sparkline"), key("eng.online", "uptime"), key("eng.decode", "status"),
             key("eng.kv", "ring"), key("eng.cachehit", "ring"), key("eng.outtok"),
         ], inference),
+        streams_panel(),
         panel("gpu", "GPU Headroom", [
             key("sys.gpu", "heatmap"), key("sys.gputemp", "ring"), key("sys.thermalhead"),
             key("sys.gpupower", "split", secondary="sys.gpulimit"), key("sys.powerhead"),

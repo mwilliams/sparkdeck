@@ -221,13 +221,12 @@ class GpuSource(threading.Thread):
 
 
 class InferenceSource(threading.Thread):
-    """Engine health, identity and load read straight from the inference server.
+    """Read engine health, identity and load directly from its HTTP API.
 
-    Speaks the Tessera HTTP API (``/health``, ``/version``, ``/v1/models``,
-    ``/metrics``); metric names are matched by suffix so vLLM-style engines
-    work too. Tessera exports no process start time, so engine uptime is
-    tracked by observation: an offline->online transition or a reset of the
-    generation-token counter marks a (re)start.
+    Supports Tessera, vLLM-style engines and NemoChonk's native health and
+    Prometheus fields. Engines without a process start time are tracked by
+    observation: an offline/online transition or generation-counter reset
+    marks a restart.
     """
 
     IDENTITY_INTERVAL = 30.0
@@ -239,6 +238,7 @@ class InferenceSource(threading.Thread):
         self.interval = interval
         self.started = None        # epoch seconds of the observed engine start
         self._last = None          # (generation_tokens counter, monotonic)
+        self._max_slots = None
 
     # -- HTTP helpers -----------------------------------------------------
     def _get(self, opener, path, timeout=2):
@@ -284,6 +284,48 @@ class InferenceSource(threading.Thread):
                 out.append(char)
         return "".join(out)[:24]
 
+    @staticmethod
+    def _number(value):
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    def _set_engine(self, mid, value, text=False):
+        """Record a direct engine reading so sparkDash cannot overwrite it."""
+        if value is None:
+            return
+        if text:
+            self.store.set_text(mid, value, source="direct")
+        else:
+            self.store.set(mid, value, source="direct")
+
+    def _feed_health(self, health):
+        """Read NemoChonk's native health payload when it is present."""
+        if not isinstance(health, dict) or health.get("status") != "ok":
+            return
+        active = self._number(health.get("active_sessions"))
+        waiting = self._number(health.get("pending_requests"))
+        maximum = self._number(health.get("max_slots"))
+        if maximum is not None:
+            self._max_slots = maximum
+        self._set_engine("eng.streams", active)
+        self._set_engine("eng.waiting", waiting)
+        self._set_engine("eng.decode", bool((active or 0) > 0 or (waiting or 0) > 0))
+        used = self._number(health.get("kv_used_tokens"))
+        capacity = self._number(health.get("kv_capacity_tokens"))
+        if used is not None and capacity:
+            self._set_engine("eng.kv", 100.0 * used / capacity)
+        hits = self._number(health.get("prefix_cache_hits"))
+        queries = self._number(health.get("prefix_cache_queries"))
+        if hits is not None and queries:
+            self._set_engine("eng.cachehit", 100.0 * hits / queries)
+        drafted = self._number(health.get("mtp_drafted_total"))
+        accepted = self._number(health.get("mtp_accepted_total"))
+        if drafted:
+            self._set_engine("eng.mtp", 100.0 * (accepted or 0) / drafted)
+        generated = self._number(health.get("generation_tokens_total"))
+        self._set_engine("eng.outtok", generated)
+        if active is not None and self._max_slots is not None:
+            self._set_engine("eng.slots", f"{active:g}/{self._max_slots:g}", text=True)
+
     # -- identity ----------------------------------------------------------
     def _identity(self, opener):
         backend, model = None, None
@@ -297,7 +339,26 @@ class InferenceSource(threading.Thread):
                 model = data[0].get("id")
                 backend = data[0].get("owned_by")
         if model:
-            self.store.set_text("eng.model", self.pretty_model(model))
+            self._set_engine("eng.model", self.pretty_model(model), text=True)
+        is_nemochonk = bool(model and "nemochonk" in model.lower())
+        status, body = self._get(opener, "/health")
+        health = None
+        if status is not None and 200 <= status < 300:
+            try:
+                health = json.loads(body)
+            except ValueError:
+                pass
+            if isinstance(health, dict) and health.get("status") == "ok":
+                is_nemochonk = is_nemochonk or any(
+                    key in health for key in (
+                        "kv_capacity_tokens", "prefix_cache_queries",
+                        "mtp_drafted_total", "copy_draft_accepted_total",
+                    )
+                )
+                self._feed_health(health)
+        if is_nemochonk:
+            self._set_engine("eng.version", "NemoChonk", text=True)
+            return
         status, body = self._get(opener, "/version")
         version = None
         if status is not None and 200 <= status < 300:
@@ -306,11 +367,14 @@ class InferenceSource(threading.Thread):
             except ValueError:
                 pass
         if version:
-            self.store.set_text("eng.version", f"{backend or 'engine'} {version}")
+            self._set_engine("eng.version", f"{backend or 'engine'} {version}", text=True)
 
     # -- metrics -----------------------------------------------------------
     def _feed(self, metrics, now):
         store = self.store
+        is_nemochonk = "nemochonk_up" in metrics or "nemochonk_max_slots" in metrics
+        if is_nemochonk:
+            store.set_direct_engine_online(True)
         # Authoritative start time when an engine exports one.
         for name, stamp in metrics.items():
             if name.endswith("process_start_time_seconds") and 0 < stamp <= time.time():
@@ -327,34 +391,51 @@ class InferenceSource(threading.Thread):
                     elapsed = now - previous_at
                     if elapsed > 0:
                         tps = (tokens - previous) / elapsed
-                        store.set("eng.tps", tps)
+                        self._set_engine("eng.tps", tps)
             self._last = (tokens, now)
-            store.set("eng.outtok", tokens)
+            self._set_engine("eng.outtok", tokens)
         streams = self._pick(metrics, "requests_running")
         waiting = self._pick(metrics, "requests_waiting")
         if streams is not None:
-            store.set("eng.streams", streams)
+            self._set_engine("eng.streams", streams)
         if waiting is not None:
-            store.set("eng.waiting", waiting)
+            self._set_engine("eng.waiting", waiting)
         if streams is not None or waiting is not None:
-            store.set("eng.decode", (streams or 0) > 0 or (waiting or 0) > 0)
+            self._set_engine("eng.decode", (streams or 0) > 0 or (waiting or 0) > 0)
         if tps is not None and streams:
-            store.set("eng.perstream", tps / streams)
+            self._set_engine("eng.perstream", tps / streams)
         active = self._pick(metrics, "kv_active_tokens")
         size = self._pick(metrics, "kv_cache_size_tokens")
         if active is not None and size:
-            store.set("eng.kv", 100.0 * active / size)
+            self._set_engine("eng.kv", 100.0 * active / size)
+        elif is_nemochonk:
+            ratio = self._pick(metrics, "gpu_cache_usage_perc")
+            if ratio is not None:
+                self._set_engine("eng.kv", 100.0 * ratio)
         hits = self._pick(metrics, "kv_hits_total")
         misses = self._pick(metrics, "kv_misses_total")
         if hits is not None and misses is not None and hits + misses > 0:
-            store.set("eng.cachehit", 100.0 * hits / (hits + misses))
+            self._set_engine("eng.cachehit", 100.0 * hits / (hits + misses))
+        elif is_nemochonk:
+            prefix_hits = self._pick(metrics, "prefix_cache_hits_total")
+            queries = self._pick(metrics, "prefix_cache_queries_total")
+            if prefix_hits is not None and queries:
+                self._set_engine("eng.cachehit", 100.0 * prefix_hits / queries)
         drafted = self._pick(metrics, "spec_draft_tokens_total") or 0
         accepted = self._pick(metrics, "spec_accepted_tokens_total") or 0
         if not drafted:
             drafted = self._pick(metrics, "dfly_drafted_total") or 0
             accepted = self._pick(metrics, "dfly_accepted_total") or 0
+        if not drafted and is_nemochonk:
+            drafted = self._pick(metrics, "mtp_drafted_total") or 0
+            accepted = self._pick(metrics, "mtp_accepted_total") or 0
         if drafted:
-            store.set("eng.mtp", 100.0 * accepted / drafted)
+            self._set_engine("eng.mtp", 100.0 * accepted / drafted)
+        maximum = self._pick(metrics, "max_slots")
+        if maximum is not None:
+            self._max_slots = maximum
+        if streams is not None and self._max_slots is not None:
+            self._set_engine("eng.slots", f"{streams:g}/{self._max_slots:g}", text=True)
 
     def run(self):
         identity_at = 0.0
@@ -362,6 +443,7 @@ class InferenceSource(threading.Thread):
         while True:
             status, _ = self._get(opener, "/health")
             online = status is not None and 200 <= status < 300
+            self.store.set_direct_engine_online(online)
             self.store.set("eng.online", online)
             now = time.monotonic()
             if online:

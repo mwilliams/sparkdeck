@@ -1,99 +1,182 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SparkDeck</title>
-  <link rel="stylesheet" href="/vendor/pico.min.css">
+  <meta name="color-scheme" content="light dark">
+  <title>SparkDeck · Layout studio</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <header class="container masthead">
-    <a href="/" class="wordmark">SparkDeck<span> / Control room</span></a>
-    <output id="status" role="status">Connecting…</output>
-    <button id="save" disabled>Save layout</button>
+  <a class="skip-link" href="#workspace">Skip to layout editor</a>
+  <header class="topbar">
+    <div class="brand" aria-label="SparkDeck">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span><strong>SparkDeck</strong><small>Layout studio</small></span>
+    </div>
+    <nav class="topbar-actions" aria-label="Layout actions">
+      <button class="button button-quiet" id="theme-toggle" type="button" aria-label="Switch color theme">Theme</button>
+      <button class="button button-quiet" id="import-button" type="button">Import</button>
+      <button class="button button-quiet" id="export-button" type="button">Export</button>
+      <button class="button button-primary" id="save" type="button" disabled>Save layout</button>
+    </nav>
+    <output class="save-state" id="status" role="status" aria-live="polite">Loading layout…</output>
   </header>
 
-  <main class="container">
-    <section class="live-layout" aria-labelledby="live-title">
-      <div class="live-info">
-        <div class="live-heading">
-          <h1 id="live-title">Live deck</h1>
-          <p id="connection" role="status">Connecting…</p>
-        </div>
-        <div class="deck-current" aria-live="polite">
-          <span class="eyebrow" id="page-position">Current page</span>
-          <strong id="current">Waiting for deck</strong>
-        </div>
-        <nav class="deck-pages" aria-label="Change the physical deck page">
-          <button class="outline" id="deck-prev" type="button" disabled>
-            <span aria-hidden="true">←</span> <span>Previous<small id="previous"></small></span>
-          </button>
-          <button class="outline" id="deck-next" type="button" disabled>
-            <span>Next<small id="next"></small></span> <span aria-hidden="true">→</span>
-          </button>
-        </nav>
-        <p id="live-settings" class="subtle"></p>
-        <p id="deck-action" class="subtle" role="status"></p>
+  <main class="app-shell">
+    <section class="live-bar" aria-labelledby="live-title">
+      <div class="live-copy">
+        <span class="section-kicker">Hardware</span>
+        <h1 id="live-title">Live deck</h1>
+        <p id="connection" role="status">Checking connection…</p>
       </div>
-      <figure class="hardware">
-        <img id="live-frame" alt="Current key and touch-strip frame sent to the physical Stream Deck" hidden>
-        <p id="no-frame">Waiting for the first hardware frame…</p>
+      <div class="live-current">
+        <span id="page-position">Current page</span>
+        <strong id="current">Waiting for deck</strong>
+      </div>
+      <div class="live-controls">
+        <button class="button button-small" id="deck-prev" type="button" disabled>← Previous</button>
+        <button class="button button-small" id="deck-next" type="button" disabled>Next →</button>
+      </div>
+      <figure class="live-preview">
+        <img id="live-frame" alt="Current frame sent to the physical Stream Deck" hidden>
+        <figcaption id="no-frame">Connect a Stream Deck to see its live frame.</figcaption>
       </figure>
+      <p class="live-settings" id="live-settings"></p>
+      <p class="inline-error" id="deck-action" role="status"></p>
     </section>
 
-    <section class="workspace" aria-labelledby="editor-title">
-      <header class="workspace-header">
-        <div><h2 id="editor-title">Edit your deck</h2><p class="subtle">Select a page, then pick a key, dial gauge, or theme. Save to update the deck.</p></div>
-        <button id="add-page" type="button">＋ Add page</button>
-      </header>
-      <div class="work-grid" id="editor" hidden>
-        <aside aria-label="Pages">
-          <h3>Pages</h3>
-          <p class="subtle">Drag to change deck order.</p>
-          <ol id="page-list" class="page-list"></ol>
-          <div class="page-tools">
-            <button id="move-up" class="outline secondary" title="Move page up" aria-label="Move page up">↑</button>
-            <button id="move-down" class="outline secondary" title="Move page down" aria-label="Move page down">↓</button>
-          </div>
-          <button id="restore-panels" type="button" class="outline secondary">Restore missing defaults</button>
-        </aside>
-        <div class="layout">
-          <header class="selection-head">
-            <div>
-              <span id="selection-kind" class="eyebrow"></span>
-              <h3 id="selection-title"></h3>
-              <p id="selection-help" class="subtle"></p>
-            </div>
-            <button id="remove-page" type="button" class="outline danger">Remove page</button>
-          </header>
-          <label id="name-label">Page name <input id="page-name" maxlength="60"></label>
-          <div id="draft-slots">
-            <h3>Keys</h3>
-            <p class="subtle">Select a key to edit it or drag to swap. Press a physical key to cycle its display.</p>
-            <div class="key-grid" id="keys"></div>
-            <h3>Dial gauges</h3>
-            <div class="dial-grid" id="dials"></div>
-            <h3>Touchscreen preview</h3>
-            <p class="subtle" id="strip-context"></p>
-            <img id="strip-preview" alt="Draft touchscreen with page navigation, dial gauges, and bottom-row metrics">
-            <button id="edit-strip" class="outline secondary strip-button">Edit bottom-row metrics</button>
-          </div>
+    <section class="workspace" id="workspace" aria-labelledby="editor-title">
+      <header class="workspace-heading">
+        <div>
+          <span class="section-kicker">Configuration</span>
+          <h2 id="editor-title">Build your pages</h2>
+          <p>Drag widgets into place, or select a widget and use the inspector. Every change is previewed before you save.</p>
         </div>
-        <aside id="inspector" class="inspector" aria-label="Editing controls"></aside>
+        <div class="heading-actions">
+          <button class="button button-quiet" id="reset-button" type="button">Reset layout</button>
+          <button class="button" id="add-page" type="button">Add page</button>
+        </div>
+      </header>
+
+      <div class="editor-grid" id="editor" hidden>
+        <aside class="pages-pane" aria-labelledby="pages-title">
+          <div class="pane-heading">
+            <div><span class="section-kicker">Deck order</span><h3 id="pages-title">Pages <span id="page-count"></span></h3></div>
+          </div>
+          <p class="pane-help">Drag to reorder. Use the arrow buttons for keyboard control.</p>
+          <ol class="page-list" id="page-list"></ol>
+          <div class="pane-footer">
+            <button class="text-button" id="restore-panels" type="button">Restore missing defaults</button>
+            <button class="text-button danger-text" id="remove-page" type="button">Remove page</button>
+          </div>
+        </aside>
+
+        <section class="canvas-pane" aria-labelledby="page-title">
+          <div class="canvas-heading">
+            <div>
+              <span class="section-kicker" id="selection-kind">Page</span>
+              <h3 id="page-title">Untitled page</h3>
+            </div>
+            <div class="canvas-tools">
+              <button class="icon-button" id="move-up" type="button" aria-label="Move page earlier" title="Move page earlier">↑</button>
+              <button class="icon-button" id="move-down" type="button" aria-label="Move page later" title="Move page later">↓</button>
+              <button class="icon-button" id="duplicate-page" type="button" aria-label="Duplicate page" title="Duplicate page">⧉</button>
+            </div>
+          </div>
+          <label class="field page-name-field" for="page-name">Page name
+            <input id="page-name" maxlength="60" autocomplete="off">
+          </label>
+
+          <div class="preview-card">
+            <div class="preview-heading"><h4>Deck preview</h4><span>Live values · unsaved draft</span></div>
+            <img id="deck-preview" alt="Preview of the current page on a Stream Deck Plus">
+          </div>
+
+          <fieldset class="slot-section">
+            <legend>Keys <span>8 physical buttons</span></legend>
+            <p class="pane-help">Select a key to edit it. Drag one key onto another to swap them.</p>
+            <div class="key-grid" id="keys"></div>
+          </fieldset>
+
+          <fieldset class="slot-section">
+            <legend>Dial gauges <span>4 touchscreen positions</span></legend>
+            <div class="dial-grid" id="dials"></div>
+          </fieldset>
+
+          <fieldset class="slot-section">
+            <legend>Touch strip <span id="strip-count"></span></legend>
+            <p class="pane-help">Metrics in the bottom information row. Drag to reorder or remove one.</p>
+            <div class="strip-editor" id="strip-editor"></div>
+          </fieldset>
+        </section>
+
+        <aside class="inspector-pane" aria-labelledby="inspector-title">
+          <div class="pane-heading">
+            <div><span class="section-kicker">Details</span><h3 id="inspector-title">Inspector</h3></div>
+          </div>
+          <div id="inspector"></div>
+        </aside>
+
+        <aside class="catalog-pane" aria-labelledby="catalog-title">
+          <div class="pane-heading">
+            <div><span class="section-kicker">Library</span><h3 id="catalog-title">Widget catalog</h3></div>
+            <span class="count-badge" id="catalog-count"></span>
+          </div>
+          <label class="search-field" for="catalog-search">
+            <span class="sr-only">Search widgets</span>
+            <input id="catalog-search" type="search" placeholder="Search metrics…" autocomplete="off">
+          </label>
+          <div class="catalog-filters" role="group" aria-label="Filter widget catalog">
+            <button class="filter-chip is-active" type="button" data-group="all" aria-pressed="true">All</button>
+            <button class="filter-chip" type="button" data-group="Engine" aria-pressed="false">Engine</button>
+            <button class="filter-chip" type="button" data-group="Spark" aria-pressed="false">Spark</button>
+            <button class="filter-chip" type="button" data-group="Hermes" aria-pressed="false">Hermes</button>
+            <button class="filter-chip" type="button" data-group="Disk" aria-pressed="false">Disk</button>
+          </div>
+          <p class="pane-help" id="catalog-help">Select a widget, then choose Key, Dial, or Touch strip. Drag a widget onto a key to replace it.</p>
+          <div class="catalog-list" id="catalog-list"></div>
+        </aside>
       </div>
     </section>
   </main>
-  <dialog id="remove-dialog">
-    <article>
-      <h2 id="remove-title"></h2>
-      <p id="remove-description"></p>
-      <footer>
-        <button id="cancel-remove" type="button" class="secondary">Cancel</button>
-        <button id="confirm-remove" type="button" class="danger-solid">Remove page</button>
-      </footer>
-    </article>
+
+  <dialog id="confirm-dialog" class="dialog">
+    <form method="dialog">
+      <span class="section-kicker">Please confirm</span>
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-description"></p>
+      <div class="dialog-actions">
+        <button class="button button-quiet" id="cancel-confirm" value="cancel" type="submit">Cancel</button>
+        <button class="button button-danger" id="confirm-action" value="confirm" type="submit">Confirm</button>
+      </div>
+    </form>
   </dialog>
+
+  <dialog id="import-dialog" class="dialog">
+    <form id="import-form">
+      <span class="section-kicker">Bring a layout</span>
+      <h2>Import SparkDeck JSON</h2>
+      <p>Choose a <code>deck.json</code> exported from SparkDeck. The file is validated before it replaces your draft.</p>
+      <label class="field" for="import-file">Layout file
+        <input id="import-file" type="file" accept="application/json,.json" required>
+      </label>
+      <p class="inline-error" id="import-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="button button-quiet" id="cancel-import" type="button">Cancel</button>
+        <button class="button button-primary" type="submit">Validate &amp; import</button>
+      </div>
+    </form>
+  </dialog>
+
+  <template id="empty-inspector-template">
+    <div class="inspector-empty">
+      <span class="section-kicker">Get started</span>
+      <h4>Select a widget</h4>
+      <p>Choose a key or dial on the page, or add a metric from the catalog. Page settings stay available here.</p>
+      <button class="text-button" id="page-settings-button" type="button">Edit page settings →</button>
+    </div>
+  </template>
 </body>
 </html>

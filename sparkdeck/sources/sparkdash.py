@@ -70,15 +70,15 @@ def feed_snapshot(store, msg):
         eng.append(("eng.mtp", mtp * 100 if mtp <= 1.0 else mtp))
     for mid, v in eng:
         if v is not None:
-            store.set(mid, v)
+            store.set(mid, v, source="sparkdash")
     if llm.get("totalOutputTokens") is not None:
-        store.set("eng.outtok", llm["totalOutputTokens"])
-    store.set_text("eng.model", (llm.get("modelId") or "no model").split("/")[-1][:24])
-    store.set_text("eng.version", f"{llm.get('backend','?')} {llm.get('engineVersion','')}")
+        store.set("eng.outtok", llm["totalOutputTokens"], source="sparkdash")
+    store.set_text("eng.model", (llm.get("modelId") or "no model").split("/")[-1][:24], source="sparkdash")
+    store.set_text("eng.version", f"{llm.get('backend','?')} {llm.get('engineVersion','')}", source="sparkdash")
     a, t = llm.get("slotsActive"), llm.get("slotsTotal")
-    store.set_text("eng.slots", f"{a}/{t}" if a is not None and t else "-")
+    store.set_text("eng.slots", f"{a}/{t}" if a is not None and t else "-", source="sparkdash")
     busy = bool(llm.get("decodeActive")) or bool(llm.get("prefillActive")) or (llm.get("requestsRunning") or 0) > 0
-    store.set("eng.decode", busy)
+    store.set("eng.decode", busy, source="sparkdash")
 
     latency_samples = llm.get("requestLatencySamplesSeconds")
     if isinstance(latency_samples, list):
