@@ -14,17 +14,27 @@ class StreamTelemetrySource(threading.Thread):
         self.store = store
         self.base_url = base_url.rstrip("/")
         self.interval = interval
+        self.failures = 0
+
+    def _fail(self, immediate=False):
+        self.failures += 1
+        if immediate or self.failures >= 3:
+            self.store.invalidate_streams()
+        return False
 
     def poll(self, opener):
         try:
             with opener.open(self.base_url + "/streams", timeout=1) as response:
                 if not 200 <= response.status < 300:
-                    return False
+                    return self._fail(immediate=response.status == 404)
                 payload = json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            return self._fail(immediate=error.code == 404)
         except (OSError, ValueError, urllib.error.URLError):
-            return False
+            return self._fail()
         if not isinstance(payload, dict) or not isinstance(payload.get("streams"), list):
-            return False
+            return self._fail()
+        self.failures = 0
         self.store.update_streams(payload)
         self.store.mark()
         return True

@@ -189,6 +189,20 @@ class Store:
                 self.values["eng.last_context"] = None
                 self.values["eng.last_cached"] = None
 
+    def invalidate_streams(self):
+        """Drop stale request state when the engine telemetry source is unavailable."""
+        with self._lock:
+            self.stream_values.clear()
+            self.stream_slot_map.clear()
+            self.last_stream = None
+            self.stream_overflow = 0
+            self.stream_telemetry = False
+            self.texts["eng.stream_slots"] = "—"
+            self.values["eng.stream_slots"] = "—"
+            self.values["eng.last_ttft"] = None
+            self.values["eng.last_context"] = None
+            self.values["eng.last_cached"] = None
+
     def stream_snapshot(self):
         with self._lock:
             streams = sorted(self.stream_values.values(),

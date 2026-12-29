@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -92,6 +93,37 @@ class StreamTelemetrySourceTests(unittest.TestCase):
         self.assertEqual(snapshot["streams"][0]["decode_tok_s"], 17.25)
         self.assertEqual(store.values["eng.stream_slots"], "1/8")
         self.assertEqual(store.snapshot()["streams"]["streams"][0]["id"], "req-1")
+
+    def test_404_clears_stale_streams_immediately(self):
+        from sparkdeck.sources.streams import StreamTelemetrySource
+
+        store = Store()
+        store.update_streams({"streams": [{"id": "old", "state": "decode", "decode_tok_s": 70}]})
+        source = StreamTelemetrySource(store, "http://engine.invalid")
+
+        self.assertFalse(source.poll(fake_opener({"/streams": (404, b"not found")})))
+
+        snapshot = store.stream_snapshot()
+        self.assertFalse(snapshot["telemetry"])
+        self.assertEqual(snapshot["streams"], [])
+        self.assertIsNone(snapshot["last_stream"])
+        self.assertEqual(store.values["eng.stream_slots"], "—")
+        self.assertIsNone(store.values["eng.last_context"])
+
+    def test_connection_failures_clear_after_three_polls(self):
+        from sparkdeck.sources.streams import StreamTelemetrySource
+
+        store = Store()
+        store.update_streams({"streams": [{"id": "old", "state": "decode", "decode_tok_s": 70}]})
+        source = StreamTelemetrySource(store, "http://engine.invalid")
+        opener = Mock()
+        opener.open.side_effect = urllib.error.URLError("offline")
+
+        for _ in range(2):
+            self.assertFalse(source.poll(opener))
+            self.assertEqual(len(store.stream_snapshot()["streams"]), 1)
+        self.assertFalse(source.poll(opener))
+        self.assertEqual(store.stream_snapshot()["streams"], [])
 
 
 class StreamRenderTests(unittest.TestCase):
